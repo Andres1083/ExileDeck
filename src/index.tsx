@@ -305,7 +305,24 @@ function PriceOverlayModal({
   const scopePreview=matchBase||!item.category ? item.base : "Any "+(item.category_label||item.base);
 
   return <ModalRoot closeModal={closeModal} onCancel={closeModal} bAllowFullSize>
-    <div style={{
+    <style>{`
+      .exiledeck-btn {
+        transition: box-shadow 0.08s ease, border-color 0.08s ease, background 0.08s ease !important;
+      }
+      .exiledeck-btn.gpfocus,
+      .exiledeck-btn:focus,
+      .exiledeck-btn.gpfocuswithin {
+        outline: 2px solid #ffce6b !important;
+        outline-offset: 1px !important;
+        box-shadow: 0 0 0 3px rgba(255, 206, 107, 0.35) !important;
+        background: #275866 !important;
+        color: #ffffff !important;
+        border-color: #ffce6b !important;
+        position: relative !important;
+        z-index: 2 !important;
+      }
+    `}</style>
+    <Focusable flow-children="column" style={{
       background:"#0c1720",
       color:"#edf5fa",
       padding:"14px 16px",
@@ -333,8 +350,9 @@ function PriceOverlayModal({
       </div>
 
       {/* Primary Action Bar */}
-      <Focusable flow-children="row" style={{display:"flex",gap:8,marginBottom:8,flexWrap:"wrap"}}>
+      <Focusable flow-children="row" style={{display:"flex",gap:8,marginBottom:8,flexWrap:"wrap",padding:"2px 0"}}>
         {isGear && <DialogButtonPrimary
+          className="exiledeck-btn"
           disabled={busy}
           onClick={runManualSearch}
           style={{
@@ -344,20 +362,22 @@ function PriceOverlayModal({
         >
           {busy ? "Searching…" : `Search (${activeIds.length} mod${activeIds.length===1?"":"s"} · ${scopePreview})`}
         </DialogButtonPrimary>}
-        <DialogButton disabled={busy} onClick={runAutoSearch} style={chipStyle(false)}>Auto</DialogButton>
+        <DialogButton className="exiledeck-btn" disabled={busy} onClick={runAutoSearch} style={chipStyle(false)}>Auto</DialogButton>
         {!!item.mods.length && <DialogButton
+          className="exiledeck-btn"
           disabled={busy}
           onClick={()=>selectAll(activeIds.length!==item.mods.length)}
           style={chipStyle(false)}
         >
           {activeIds.length===item.mods.length?"Clear mods":"All mods"}
         </DialogButton>}
-        <DialogButton onClick={closeModal} style={chipStyle(false)}>Close (B)</DialogButton>
+        <DialogButton className="exiledeck-btn" onClick={closeModal} style={chipStyle(false)}>Close (B)</DialogButton>
       </Focusable>
 
       {/* Quick Filter Chips */}
-      {isGear && <Focusable flow-children="row" style={{display:"flex",gap:6,marginBottom:10,flexWrap:"wrap"}}>
+      {isGear && <Focusable flow-children="row" style={{display:"flex",gap:6,marginBottom:10,flexWrap:"wrap",padding:"2px 0"}}>
         {!!item.mods.length && <DialogButton
+          className="exiledeck-btn"
           disabled={busy}
           onClick={()=>{
             const idx=PERCENT_STEPS.indexOf(percent);
@@ -368,6 +388,7 @@ function PriceOverlayModal({
           Min Roll: {percent>0?percent+"%":"Any"}
         </DialogButton>}
         {item.category && item.rarity!=="Unique" && <DialogButton
+          className="exiledeck-btn"
           disabled={busy}
           onClick={()=>{setMatchBase(!matchBase);setDirty(true)}}
           style={chipStyle(matchBase)}
@@ -375,6 +396,7 @@ function PriceOverlayModal({
           {matchBase?`Base: ${item.base}`:`Class: Any ${item.category_label||"Item"}`}
         </DialogButton>}
         {item.ilvl && <DialogButton
+          className="exiledeck-btn"
           disabled={busy}
           onClick={()=>{setUseIlvl(!useIlvl);setDirty(true)}}
           style={chipStyle(useIlvl)}
@@ -382,6 +404,7 @@ function PriceOverlayModal({
           {useIlvl?`iLvl ≥ ${item.ilvl}`:`iLvl: Any (${item.ilvl})`}
         </DialogButton>}
         <DialogButton
+          className="exiledeck-btn"
           disabled={busy}
           onClick={()=>{
             const idx=CORRUPTED_STEPS.indexOf(corrupted);
@@ -393,6 +416,7 @@ function PriceOverlayModal({
           {corruptLabel}
         </DialogButton>
         <DialogButton
+          className="exiledeck-btn"
           disabled={busy}
           onClick={()=>{setIncludeOffline(!includeOffline);setDirty(true)}}
           style={chipStyle(includeOffline)}
@@ -449,7 +473,7 @@ function PriceOverlayModal({
         </div>
 
         {/* Right: Full Interactive Mod Checklist */}
-        <div style={{flex:1,minWidth:0,maxHeight:360,overflowY:"auto",paddingRight:4}}>
+        <Focusable flow-children="column" style={{flex:1,minWidth:0,maxHeight:360,overflowY:"auto",padding:"4px 6px"}}>
           <div style={{display:"flex",justifyContent:"space-between",fontSize:12,color:"#78decc",fontWeight:600,marginBottom:6}}>
             <span>MODIFIERS ({activeIds.length} / {item.mods.length} ON)</span>
             <span style={{color:"#8fa9ba",fontWeight:400}}>Tick + adjust min roll</span>
@@ -462,6 +486,7 @@ function PriceOverlayModal({
             const curMin=selectedMods[m.id];
             return <Focusable key={m.id || i} flow-children="row" style={{display:"flex",alignItems:"center",gap:5,marginBottom:5}}>
               <DialogButton
+                className="exiledeck-btn"
                 disabled={busy}
                 onClick={()=>toggleMod(m)}
                 style={{
@@ -483,6 +508,7 @@ function PriceOverlayModal({
               </DialogButton>
               {isOn && m.roll!==null && <>
                 <DialogButton
+                  className="exiledeck-btn"
                   disabled={busy}
                   onClick={()=>nudgeMod(m,-1)}
                   style={{width:30,minWidth:30,padding:"6px 0",fontSize:13,fontWeight:700,background:"#162a36",color:"#c7d9e3",border:"1px solid #2b4554"}}
@@ -491,6 +517,7 @@ function PriceOverlayModal({
                   {curMin!==null && curMin!==undefined ? `≥${curMin}` : "Any"}
                 </div>
                 <DialogButton
+                  className="exiledeck-btn"
                   disabled={busy}
                   onClick={()=>nudgeMod(m,1)}
                   style={{width:30,minWidth:30,padding:"6px 0",fontSize:13,fontWeight:700,background:"#162a36",color:"#c7d9e3",border:"1px solid #2b4554"}}
@@ -502,9 +529,9 @@ function PriceOverlayModal({
             <div style={{color:"#ffd487"}}>Unmatched lines:</div>
             {item.unmatched.map((u,i)=><div key={i}>· {u}</div>)}
           </div>}
-        </div>
+        </Focusable>
       </div>
-    </div>
+    </Focusable>
   </ModalRoot>;
 }
 
@@ -902,7 +929,7 @@ function Panel(){
       {report.error||report.source}
       {report.rows?.map((line,i)=><div key={i} style={{color:line.endsWith("· OK")?"#78decc":"#ffd487"}}>{line}</div>)}
     </div></Row>}
-    <Row><div style={{fontSize:12,opacity:.8}}>v0.7.0 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
+    <Row><div style={{fontSize:12,opacity:.8}}>v0.7.1 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
   </PanelSection>
 }
 
