@@ -22,7 +22,7 @@ NINJA = "https://poe.ninja/poe2/api/economy/exchange/current/overview?"
 cache = {}
 wait_until = {}
 lock = asyncio.Lock()
-AGENT = "ExileDeck/0.9.5 (Steam Deck; personal use)"
+AGENT = "ExileDeck/0.9.6 (Steam Deck; personal use)"
 INDEX = 'https://poe.ninja/poe2/api/data/index-state'
 
 
@@ -1471,6 +1471,21 @@ def plans(item, selected, auto):
         yield status, bounds, match, step_opts
 
 
+def _format_trade_mod(m):
+    tier = ''
+    if isinstance(m, dict):
+        text = str(m.get('description') or m.get('text') or '')
+        mods_meta = m.get('mods')
+        if isinstance(mods_meta, list) and mods_meta and isinstance(mods_meta[0], dict):
+            t = mods_meta[0].get('tier')
+            if t:
+                tier = f'[{t}] '
+    else:
+        text = str(m or '')
+    text = re.sub(r'\[(?:[^\]|]*\|)?([^\]]+)\]', r'\1', text).strip()
+    return (tier + text) if text else ''
+
+
 def summarize_listed_item(it):
     if not isinstance(it, dict):
         return {}
@@ -1482,7 +1497,7 @@ def summarize_listed_item(it):
     for prop in (it.get('properties') or []):
         if not isinstance(prop, dict):
             continue
-        pname = (prop.get('name') or '').strip()
+        pname = re.sub(r'\[(?:[^\]|]*\|)?([^\]]+)\]', r'\1', (prop.get('name') or '').strip())
         vals = prop.get('values') or []
         if pname and vals and isinstance(vals[0], list) and vals[0]:
             v = str(vals[0][0]).strip()
@@ -1501,10 +1516,10 @@ def summarize_listed_item(it):
         out['corrupted'] = True
     if props:
         out['props'] = props
-    implicits = [str(m) for m in (it.get('implicitMods') or []) if m][:3]
-    runes = [str(m) for m in (it.get('runeMods') or []) + (it.get('enchantMods') or []) if m][:3]
-    fractured = [str(m) for m in (it.get('fracturedMods') or []) if m][:3]
-    explicits = [str(m) for m in (it.get('explicitMods') or []) + (it.get('desecratedMods') or []) if m][:8]
+    implicits = [s for s in (_format_trade_mod(m) for m in (it.get('implicitMods') or [])) if s][:3]
+    runes = [s for s in (_format_trade_mod(m) for m in (it.get('runeMods') or []) + (it.get('enchantMods') or [])) if s][:3]
+    fractured = [s for s in (_format_trade_mod(m) for m in (it.get('fracturedMods') or [])) if s][:3]
+    explicits = [s for s in (_format_trade_mod(m) for m in (it.get('explicitMods') or []) + (it.get('desecratedMods') or [])) if s][:8]
     if implicits:
         out['implicits'] = implicits
     if runes:

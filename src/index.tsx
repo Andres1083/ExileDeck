@@ -372,10 +372,12 @@ function PriceOverlayModal({
   }
 
   const chipStyle=(active:boolean)=>({
-    padding:"5px 10px",
+    width:"auto",
+    flex:"0 0 auto",
+    padding:"4px 10px",
     minWidth:0,
     fontSize:12,
-    lineHeight:"18px",
+    lineHeight:"16px",
     borderRadius:4,
     background:active?"#1f4b57":"#162530",
     color:active?"#8ef0da":"#c4d6e0",
@@ -406,38 +408,40 @@ function PriceOverlayModal({
     <Focusable flow-children="column" style={{
       background:"#0c1720",
       color:"#edf5fa",
-      padding:"14px 16px",
+      padding:"10px 14px",
       borderRadius:8,
       borderLeft:"4px solid #64d5bd",
-      minWidth:680,
-      maxWidth:880,
+      width:"86vw",
+      maxWidth:820,
+      minWidth:0,
       boxSizing:"border-box",
     }}>
       {/* Header */}
-      <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",gap:12,marginBottom:8}}>
-        <div>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",gap:10,marginBottom:6}}>
+        <div style={{minWidth:0}}>
           <div style={{fontSize:11,letterSpacing:1,color:"#78decc",fontWeight:600}}>
             POE 2 · {item.rarity.toUpperCase()}
             {item.name!==item.base ? ` · ${item.base}` : ""}
             {item.ilvl ? ` · ILVL ${item.ilvl}` : ""}
             {item.corrupted ? " · CORRUPTED" : ""}
           </div>
-          <div style={{fontSize:20,fontWeight:700,marginTop:2}}>{item.name}</div>
+          <div style={{fontSize:18,fontWeight:700,marginTop:1}}>{item.name}</div>
         </div>
-        <div style={{textAlign:"right",fontSize:12,color:"#9bb4c4"}}>
+        <div style={{textAlign:"right",fontSize:11.5,color:"#9bb4c4",flexShrink:0}}>
           <div>{league}</div>
-          <div style={{fontSize:11,color:"#64d5bd"}}>D-Pad + A to toggle · B to return to game</div>
+          <div style={{fontSize:10.5,color:"#64d5bd"}}>A: toggle · ←/→: columns · B: close</div>
         </div>
       </div>
 
       {/* Primary Action Bar */}
-      <Focusable flow-children="row" style={{display:"flex",gap:8,marginBottom:8,flexWrap:"wrap",padding:"2px 0"}}>
+      <Focusable flow-children="row" style={{display:"flex",gap:6,marginBottom:6,flexWrap:"wrap",padding:"2px 0"}}>
         {isGear && <DialogButtonPrimary
           className="exiledeck-btn"
           disabled={busy}
           onClick={runManualSearch}
           style={{
-            padding:"6px 14px",fontSize:13,fontWeight:700,minWidth:180,
+            width:"auto",flex:"0 0 auto",
+            padding:"5px 12px",fontSize:12.5,fontWeight:700,minWidth:0,
             background:dirty?"#2a7a69":undefined,
           }}
         >
@@ -1075,7 +1079,7 @@ function Panel(){
       {report.error||report.source}
       {report.rows?.map((line,i)=><div key={i} style={{color:line.endsWith("· OK")?"#78decc":"#ffd487"}}>{line}</div>)}
     </div></Row>}
-    <Row><div style={{fontSize:12,opacity:.8}}>v0.9.5 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
+    <Row><div style={{fontSize:12,opacity:.8}}>v0.9.6 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
   </PanelSection>
 }
 

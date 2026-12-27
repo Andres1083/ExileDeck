@@ -398,8 +398,11 @@ class OverlayTests(unittest.TestCase):
                     'ilvl': 82,
                     'corrupted': True,
                     'properties': [{'name': 'Armour', 'values': [['1100', 1]]}],
-                    'implicitMods': ['+20 to Spirit'],
-                    'explicitMods': ['+100 to maximum Life', '+40% to Lightning Resistance'],
+                    'implicitMods': ['+20 to [Spirit]'],
+                    'explicitMods': [
+                        {'description': '15% increased [ItemRarity|Rarity of Items] found', 'mods': [{'tier': 'S1'}]},
+                        {'description': 'Gain 5 Life per Enemy Hit with [Attack|Attacks]', 'mods': [{'tier': 'P4'}]},
+                    ],
                 }
             }]}
         ]
@@ -412,7 +415,10 @@ class OverlayTests(unittest.TestCase):
         self.assertTrue(l['corrupted'])
         self.assertEqual(l['props'], ['Armour: 1100'])
         self.assertEqual(l['implicits'], ['+20 to Spirit'])
-        self.assertEqual(l['explicits'], ['+100 to maximum Life', '+40% to Lightning Resistance'])
+        self.assertEqual(l['explicits'], [
+            '[S1] 15% increased Rarity of Items found',
+            '[P4] Gain 5 Life per Enemy Hit with Attacks',
+        ])
 
 
 
