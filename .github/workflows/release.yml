@@ -1,0 +1,28 @@
+name: Package DeckQuote
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: python3 -m unittest
+      - run: node_modules/.bin/tsc --noEmit
+      - run: npm run pack
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+      - run: |
+          unzip -t DeckQuote-*.zip
+          gh release create "$GITHUB_REF_NAME" DeckQuote-*.zip --verify-tag --title "DeckQuote $GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

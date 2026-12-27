@@ -1,0 +1,10 @@
+{
+  "name":"DeckQuote",
+  "author":"skonuksal",
+  "flags":[],
+  "api_version":1,
+  "publish":{
+    "tags":["utility","games","poe2"],
+    "description":"Steam Deck price checks and Runeshape Combinations overlay for Path of Exile 2."
+  }
+}
