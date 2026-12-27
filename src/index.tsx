@@ -180,6 +180,7 @@ let running=false;
 
 function CoinIcon({coin,size=24}:{coin:Coin,size?:number}){
   const [failed,setFailed]=useState(false);
+  useEffect(()=>{setFailed(false)},[coin.icon]);
   const color=({ex:"#ffce6b",div:"#d4c4ff",c:"#9cdbff"} as Record<string,string>)[coin.code]||"#78decc";
   if(coin.icon && !failed){
     return <img
@@ -1068,7 +1069,7 @@ function Panel(){
       {report.error||report.source}
       {report.rows?.map((line,i)=><div key={i} style={{color:line.endsWith("· OK")?"#78decc":"#ffd487"}}>{line}</div>)}
     </div></Row>}
-    <Row><div style={{fontSize:12,opacity:.8}}>v0.9.3 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
+    <Row><div style={{fontSize:12,opacity:.8}}>v0.9.4 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
   </PanelSection>
 }
 

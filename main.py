@@ -22,7 +22,7 @@ NINJA = "https://poe.ninja/poe2/api/economy/exchange/current/overview?"
 cache = {}
 wait_until = {}
 lock = asyncio.Lock()
-AGENT = "ExileDeck/0.9.3 (Steam Deck; personal use)"
+AGENT = "ExileDeck/0.9.4 (Steam Deck; personal use)"
 INDEX = 'https://poe.ninja/poe2/api/data/index-state'
 
 
@@ -938,6 +938,18 @@ COINS = {'exalted':'ex','divine':'div','chaos':'c','regal':'reg','alch':'alch',
          'augment':'aug','chaos-orb':'c','exalted-orb':'ex','divine-orb':'div'}
 
 
+ICON_ALIASES = {
+    'orb-of-alchemy': 'alch', 'alchemy': 'alch',
+    'orb-of-annulment': 'annul', 'annulment': 'annul',
+    'orb-of-augmentation': 'augment', 'augmentation': 'augment',
+    'orb-of-transmutation': 'transmute', 'transmutation': 'transmute',
+    'orb-of-chance': 'chance', 'mirror-of-kalandra': 'mirror',
+    'regal-orb': 'regal', 'vaal-orb': 'vaal',
+    'exalted-orb': 'exalted', 'divine-orb': 'divine', 'chaos-orb': 'chaos',
+}
+_last_icon_try = 0.0
+
+
 def icon_cache_dir():
     base = os.getenv('DECKY_PLUGIN_RUNTIME_DIR') or '/tmp/exiledeck'
     folder = os.path.join(base, 'icons')
@@ -945,42 +957,87 @@ def icon_cache_dir():
     return folder
 
 
+def _store_icon_pair(key, path, data_uri):
+    for k in {key, ICON_ALIASES.get(key, key)}:
+        if not k:
+            continue
+        ICON_FILES[k] = path
+        ICON_DATA[k] = data_uri
+        if k.endswith('-orb'):
+            ICON_FILES.setdefault(k[:-4], path)
+            ICON_DATA.setdefault(k[:-4], data_uri)
+        else:
+            ICON_FILES.setdefault(k + '-orb', path)
+            ICON_DATA.setdefault(k + '-orb', data_uri)
+
+
+def load_cached_icons_from_disk():
+    import base64
+    try:
+        folder = icon_cache_dir()
+        for fname in os.listdir(folder):
+            if not fname.endswith('.png'):
+                continue
+            key = fname[:-4]
+            path = os.path.join(folder, fname)
+            if 0 < os.path.getsize(path) < 262144:
+                with open(path, 'rb') as f:
+                    raw = f.read()
+                if raw.startswith(b'\x89PNG'):
+                    _store_icon_pair(key, path, 'data:image/png;base64,' + base64.b64encode(raw).decode('ascii'))
+    except OSError:
+        pass
+
+
 def register_icon_url(key, image):
     if not key or not isinstance(image, str) or not image:
         return
     url = image if image.startswith('https://') else POECDN + (image if image.startswith('/') else '/' + image)
-    ICON_URLS[key] = url
-    if key.endswith('-orb'):
-        ICON_URLS.setdefault(key[:-4], url)
-    else:
-        ICON_URLS.setdefault(key + '-orb', url)
+    for k in {key, ICON_ALIASES.get(key, key)}:
+        if not k:
+            continue
+        ICON_URLS[k] = url
+        if k.endswith('-orb'):
+            ICON_URLS.setdefault(k[:-4], url)
+        else:
+            ICON_URLS.setdefault(k + '-orb', url)
 
 
 def load_icon_catalog():
-    if ICON_URLS:
-        return
-    try:
-        groups = request(TRADE + 'data/static', ttl=86400)['result']
-    except ValueError:
-        return
-    for g in groups:
-        if not isinstance(g, dict):
-            continue
-        for e in g.get('entries', []):
-            if isinstance(e, dict) and isinstance(e.get('id'), str) and isinstance(e.get('image'), str):
-                register_icon_url(e['id'], e['image'])
+    if not ICON_URLS:
+        try:
+            groups = request(TRADE + 'data/static', ttl=86400 * 7)['result']
+            for g in groups:
+                if not isinstance(g, dict):
+                    continue
+                for e in g.get('entries', []):
+                    if isinstance(e, dict) and isinstance(e.get('id'), str) and isinstance(e.get('image'), str):
+                        register_icon_url(e['id'], e['image'])
+        except ValueError:
+            pass
+    if len(ICON_URLS) < 6:
+        # Fallback to poe.ninja (completely independent of GGG Trade rate limits).
+        try:
+            league = leagues()[0] if leagues() else 'Standard'
+            data = request(NINJA + urlencode(dict(league=league, type='Currency'), quote_via=quote), ttl=3600)
+            core = data.get('core') or {}
+            for entry in (data.get('items') or []) + (core.get('items') or []):
+                if isinstance(entry, dict) and isinstance(entry.get('id'), str) and isinstance(entry.get('image'), str):
+                    register_icon_url(entry['id'], entry['image'])
+        except (ValueError, IndexError):
+            pass
 
 
 def ensure_icon_png(key):
     import base64
     if not key:
         return None
-    if key in ICON_FILES and os.path.isfile(ICON_FILES[key]):
+    if key in ICON_FILES and key in ICON_DATA and os.path.isfile(ICON_FILES[key]):
         return ICON_FILES[key]
     if key not in ICON_URLS:
         load_icon_catalog()
     url = ICON_URLS.get(key)
-    if not url or not url.startswith('https://web.poecdn.com/'):
+    if not url or not url.startswith('https://'):
         return None
     safe = re.sub(r'[^a-z0-9_-]', '_', key.lower())[:40]
     path = os.path.join(icon_cache_dir(), safe + '.png')
@@ -997,9 +1054,7 @@ def ensure_icon_png(key):
             with urlopen(req, timeout=8, context=tls_context()) as resp:
                 raw = resp.read(262144)
         except (URLError, OSError, HTTPException):
-            env = os.environ.copy()
-            for k in ('LD_LIBRARY_PATH', 'LD_PRELOAD', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CURL_CA_BUNDLE'):
-                env.pop(k, None)
+            env = _clean_env()
             try:
                 proc = subprocess.run(
                     ['/usr/bin/curl', '-q', '--proto', '=https', '--silent', '--max-time', '8',
@@ -1016,18 +1071,14 @@ def ensure_icon_png(key):
                 f.write(raw)
         except OSError:
             return None
-    ICON_FILES[key] = path
-    ICON_DATA[key] = 'data:image/png;base64,' + base64.b64encode(raw).decode('ascii')
-    if key.endswith('-orb'):
-        ICON_FILES.setdefault(key[:-4], path)
-        ICON_DATA.setdefault(key[:-4], ICON_DATA[key])
-    else:
-        ICON_FILES.setdefault(key + '-orb', path)
-        ICON_DATA.setdefault(key + '-orb', ICON_DATA[key])
+    _store_icon_pair(key, path, 'data:image/png;base64,' + base64.b64encode(raw).decode('ascii'))
     return path
 
 
 def prefetch_common_icons():
+    global _last_icon_try
+    _last_icon_try = time.monotonic()
+    load_cached_icons_from_disk()
     load_icon_catalog()
     for key in COMMON_CURRENCIES:
         ensure_icon_png(key)
@@ -1888,6 +1939,8 @@ class Plugin:
         return res
 
     async def query(self,action,raw,league,selected):
+        if not ICON_DATA and time.monotonic()-_last_icon_try>30:
+            asyncio.create_task(asyncio.to_thread(prefetch_common_icons))
         async with lock:
             return await asyncio.to_thread(run,action,raw,league,selected)
 
