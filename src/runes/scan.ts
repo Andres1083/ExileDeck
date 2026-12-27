@@ -23,7 +23,16 @@ self.onmessage=async ({data:{crops,eng}})=>{
     self.postMessage({lines});
   }catch(e){self.postMessage({error:String(e)})}
 }`
-export async function scan(blob:Blob,base="http://127.0.0.1:1337/plugins/DeckQuote/assets/"){
+let cachedCore:string|null=null;
+let cachedEng:Uint8Array|null=null;
+
+export type AssetLoader=(name:"core.js"|"eng.bin")=>Promise<Uint8Array>;
+
+export async function scan(
+  blob:Blob,
+  loadAsset?:AssetLoader,
+  base="http://127.0.0.1:1337/plugins/ExileDeck/dist/assets/"
+){
   const image=await createImageBitmap(blob);
   const width=image.width,height=image.height;
   const canvas=document.createElement("canvas");
@@ -34,17 +43,28 @@ export async function scan(blob:Blob,base="http://127.0.0.1:1337/plugins/DeckQuo
   const rows=findList(pixels).rows.slice(0,20);
   if(!rows.length)return [];
   const crops=rows.map(r=>rowCrop(pixels,r));
-  const [code,model]=await Promise.all([fetch(base+"core.js"),fetch(base+"eng.bin")]);
-  if(!code.ok||!model.ok)throw Error("Local OCR assets missing.");
-  const url=URL.createObjectURL(new Blob([await code.text(),"\n",workerCode],{type:"text/javascript"}));
+  if(!cachedCore || !cachedEng){
+    if(loadAsset){
+      const [coreBytes,engBytes]=await Promise.all([loadAsset("core.js"),loadAsset("eng.bin")]);
+      if(!coreBytes.length || !engBytes.length)throw Error("Local OCR assets missing.");
+      cachedCore=new TextDecoder().decode(coreBytes);
+      cachedEng=engBytes;
+    }else{
+      const [code,model]=await Promise.all([fetch(base+"core.js"),fetch(base+"eng.bin")]);
+      if(!code.ok||!model.ok)throw Error("Local OCR assets missing.");
+      cachedCore=await code.text();
+      cachedEng=new Uint8Array(await model.arrayBuffer());
+    }
+  }
+  const engCopy=cachedEng.slice();
+  const url=URL.createObjectURL(new Blob([cachedCore,"\n",workerCode],{type:"text/javascript"}));
   const worker=new Worker(url);
   try {
-    const eng=await model.arrayBuffer();
     const lines=await new Promise<string[]>((resolve,reject)=>{
       const timeout=setTimeout(()=>reject(Error("OCR timed out")),20000);
       worker.onerror=()=>{clearTimeout(timeout);reject(Error("OCR worker failed"))};
       worker.onmessage=({data})=>{clearTimeout(timeout);data.error?reject(Error(data.error)):resolve(data.lines)};
-      worker.postMessage({crops,eng},[eng]);
+      worker.postMessage({crops,eng:engCopy.buffer},[engCopy.buffer]);
     });
     return rows.map((r,i)=>({box:[r.x0/width,r.textY0/height,r.x1/width,r.textY1/height],...parseReward(lines[i])}));
   } finally {worker.terminate();URL.revokeObjectURL(url)}

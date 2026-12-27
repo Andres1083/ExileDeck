@@ -38,6 +38,7 @@ const hideOverlay=callable<[],void>("hide_overlay");
 const show=callable<[string,string],void>("show");
 const settings=callable<[boolean|null],History>("settings");
 const chunk=callable<[number,number],string>("chunk");
+const assetChunk=callable<[string,number],string>("asset_chunk");
 const rewards=callable<[number,Awaited<ReturnType<typeof scan>>,string],void>("rewards");
 
 const HOTKEY_OPTIONS=[
@@ -85,6 +86,24 @@ function modPrefix(m:Mod){
   return "";
 }
 
+async function loadBackendAsset(name:"core.js"|"eng.bin"){
+  const pieces:Uint8Array[]=[];
+  let total=0;
+  for(let offset=0;;){
+    const encoded=await assetChunk(name,offset);
+    if(!encoded)break;
+    const part=Uint8Array.from(atob(encoded),ch=>ch.charCodeAt(0));
+    pieces.push(part);
+    total+=part.length;
+    offset+=part.length;
+    if(part.length<262144)break;
+  }
+  const out=new Uint8Array(total);
+  let pos=0;
+  for(const p of pieces){out.set(p,pos);pos+=p.length;}
+  return out;
+}
+
 async function screenshot(serial:number,size:number){
   activeFrame=serial;
   try{
@@ -96,7 +115,7 @@ async function screenshot(serial:number,size:number){
       pieces.push(part);
       offset+=part.length;
     }
-    const rows=await scan(new Blob(pieces as BlobPart[]));
+    const rows=await scan(new Blob(pieces as BlobPart[]),loadBackendAsset);
     if(serial===activeFrame)await rewards(serial,rows,getStored(key,"DeckQuote.league"));
   }catch(e){
     if(serial===activeFrame)await show("Runeshape",e instanceof Error?e.message:"Scan failed.");
@@ -929,7 +948,7 @@ function Panel(){
       {report.error||report.source}
       {report.rows?.map((line,i)=><div key={i} style={{color:line.endsWith("· OK")?"#78decc":"#ffd487"}}>{line}</div>)}
     </div></Row>}
-    <Row><div style={{fontSize:12,opacity:.8}}>v0.7.1 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
+    <Row><div style={{fontSize:12,opacity:.8}}>v0.7.2 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
   </PanelSection>
 }
 

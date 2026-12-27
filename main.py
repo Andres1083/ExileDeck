@@ -22,7 +22,7 @@ NINJA = "https://poe.ninja/poe2/api/economy/exchange/current/overview?"
 cache = {}
 wait_until = {}
 lock = asyncio.Lock()
-AGENT = "ExileDeck/0.7.1 (Steam Deck; personal use)"
+AGENT = "ExileDeck/0.7.2 (Steam Deck; personal use)"
 INDEX = 'https://poe.ninja/poe2/api/data/index-state'
 
 
@@ -1154,22 +1154,41 @@ def reward_prices(rows, league):
 
 def shot_dirs():
     from pathlib import Path
-    home=Path(os.getenv('DECKY_USER_HOME') or Path.home())
-    roots=[home/'.local/share/Steam/userdata',home/'.steam/steam/userdata']
-    return {folder.resolve() for root in roots for folder in root.glob('*/760/remote/2694490/screenshots')
+    candidates=[]
+    for raw_home in (os.getenv('DECKY_USER_HOME'), str(Path.home()), '/home/deck'):
+        if raw_home:
+            h=Path(raw_home)
+            candidates.extend([h/'.local/share/Steam/userdata', h/'.steam/steam/userdata'])
+    seen=set()
+    roots=[]
+    for root in candidates:
+        if root.is_dir():
+            resolved=root.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                roots.append(resolved)
+    poe2={folder.resolve() for root in roots for folder in root.glob('*/760/remote/2694490/screenshots')
+          if folder.is_dir()}
+    if poe2:
+        return poe2
+    return {folder.resolve() for root in roots for folder in root.glob('*/760/remote/*/screenshots')
             if folder.is_dir()}
 
 
 def newest_shot(since):
     latest=None
     for folder in shot_dirs():
-        # The directory mtime changes when Steam adds a new screenshot.
-        if folder.stat().st_mtime_ns < since:
+        try:
+            entries=list(folder.iterdir())
+        except OSError:
             continue
-        for file in folder.iterdir():
+        for file in entries:
             if file.suffix.lower() not in ('.jpg','.jpeg','.png') or file.is_symlink():
                 continue
-            st=file.stat()
+            try:
+                st=file.stat()
+            except OSError:
+                continue
             if st.st_mtime_ns>since and (not latest or st.st_mtime_ns>latest[0]):
                 latest=(st.st_mtime_ns,file)
     return latest
@@ -1185,11 +1204,21 @@ async def monitor(plugin):
             shot=await asyncio.to_thread(newest_shot,plugin.since)
             if not shot or not plugin.enabled or shot[0]<=plugin.since:
                 continue
-            plugin.since=time.time_ns()
-            await asyncio.sleep(.22)
+            plugin.since=max(time.time_ns(),shot[0])
+            # Wait for Steam to finish writing the screenshot file.
+            prev_size=-1
+            for _ in range(10):
+                await asyncio.sleep(.15)
+                if not plugin.enabled or shot[1].is_symlink():
+                    break
+                cur_size=shot[1].stat().st_size
+                if cur_size>0 and cur_size==prev_size:
+                    break
+                prev_size=cur_size
             if not plugin.enabled or shot[1].is_symlink():
                 continue
-            if not 0<shot[1].stat().st_size<12*1024*1024:
+            size=shot[1].stat().st_size
+            if not 0<size<12*1024*1024:
                 plugin.last='Screenshot size unsupported.'
                 continue
             plugin.frame=await asyncio.to_thread(shot[1].read_bytes)
@@ -1235,7 +1264,7 @@ class Plugin:
             self.enabled=enabled
             self.serial+=1
             self.frame=b''
-            self.last=''
+            self.last='Watching Steam screenshots (Steam + R1)…' if enabled else ''
             self.history=[]
             self.hide()
         return dict(enabled=self.enabled,history=self.history,last=self.last)
@@ -1248,6 +1277,22 @@ class Plugin:
                 self.frame=b''
             return base64.b64encode(part).decode('ascii')
         return ''
+
+    async def asset_chunk(self,name,offset):
+        import base64
+        from pathlib import Path
+        if name not in ('core.js','eng.bin') or not isinstance(offset,int) or offset<0:
+            return ''
+        base=Path(__file__).resolve().parent
+        path=next((p for p in (base/'dist'/'assets'/name, base/'assets'/name) if p.is_file()), None)
+        if not path:
+            return ''
+        def read_part():
+            with open(path,'rb') as f:
+                f.seek(offset)
+                return f.read(262144)
+        part=await asyncio.to_thread(read_part)
+        return base64.b64encode(part).decode('ascii') if part else ''
 
     async def hide_overlay(self):
         self.hide()
