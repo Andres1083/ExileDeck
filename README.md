@@ -21,13 +21,20 @@ With the left-hand reward list visible, press **Steam + R1** once and keep the p
 
 ## Individual items
 
-For gear only, map a different button to F8. Select an item and tap F8. The plugin sends one advanced copy chord (Ctrl+Alt+C) to a focused Path of Exile 2 window through XTest and reads the updated X11 clipboard once. This replaces the clipboard and may open the NPC search field. Never bind both actions to one button.
+For gear, gems and currency, map a different button to F8. Select an item and tap F8. The plugin sends one advanced copy chord (Ctrl+Alt+C) to a focused Path of Exile 2 window through XTest and reads the updated X11 clipboard once. This replaces the clipboard and may open the NPC search field. Never bind both actions to one button.
+
+The 13-second card shows the league, item, total Trade matches and how many prices were used. A plus sign marks an approximate total reported by Trade. Each currency has a badge such as **ex (Exalted)**, a median, a range and a listing count. Currency items use per-unit poe.ninja quotes instead. Open **DeckQuote** to review the last scan and its time. Use **Auto price last scan** to check again. Trade results can be cached for one minute.
 
 Rare item search starts at 80% of two recognized explicit rolls, tries 60%, then one prioritized modifier, then the same rare base. **Base only** ignores modifiers. Unique items keep their name. Estimates use up to ten low asking prices grouped by currency. No sales are verified. **Test connection** checks services and sample listings.
 
+## Gems
+
+* Select a gem and press **F8**. For cut gems the search uses the exact name, level, quality and support socket count when present in the copied text. It also matches corruption status. Uncut gems use the full trade name, including any level. If no priced listings are available the second search includes offline sellers and keeps the same gem filters.
+* To price a gem you do not have, enable **Gem lookup** in DeckQuote. Type part of its English name, select the gem and choose **Find gem prices**. Level, quality and sockets default to **Any**. Turn on **Corrupted** for corrupted gems. For uncut gems select the level in the name. Name filtering runs locally on the Trade catalogue. Turn off **Gem lookup** to see your last item scan.
+
 ## Privacy and limits
 
-Screenshots are read locally, in memory. Only market category, league and applicable item search fields go to poe.ninja or pathofexile.com. No login cookies are requested. Gear searches use the trade website's undocumented endpoints, which can change or be rate limited. Review [GGG's third-party policy](https://www.pathofexile.com/developer/docs#policy) before use. No assurance of official approval. No automated browsing of NPC slots, game memory reads, or game file changes.
+Screenshots are read locally, in memory. Only market category, league and applicable item search fields go to poe.ninja or pathofexile.com. No login cookies are requested. Gear and gem searches use the trade website's undocumented endpoints, which can change or be rate limited. Review [GGG's third-party policy](https://www.pathofexile.com/developer/docs#policy) before use. No assurance of official approval. No automated browsing of NPC slots, game memory reads, or game file changes.
 
 ## Development
 

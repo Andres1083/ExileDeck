@@ -192,3 +192,72 @@ class RuneTests(unittest.TestCase):
             shot.write_bytes(b'abc')
             self.assertEqual(main.newest_shot(0)[1],shot)
             self.assertIsNone(main.newest_shot(main.time.time_ns()+1))
+
+class GemTests(unittest.TestCase):
+    def test_advanced_gem(self):
+        item=main.parse('Item Class: Skill Gems\r\nRarity: Gem\r\nSpark\r\n--------\r\nSpell\r\n'
+                        'Level: 20 (Max)\r\nQuality: +20%\r\n--------\r\nRequires: Level 90\r\n'
+                        '--------\r\nSockets: G G G G G\r\n--------\r\nCorrupted\r\n')
+        self.assertEqual(item['name'],'Spark')
+        self.assertEqual(item['details'],['Level 20','20% quality','5 sockets','Corrupted'])
+        self.assertEqual(main.gem_filters(item),{
+            'type_filters':{'filters':{'quality':{'min':20,'max':20}}},
+            'misc_filters':{'filters':{'gem_sockets':{'min':5,'max':5},'gem_level':{'min':20,'max':20},
+                                       'corrupted':{'option':'true'}}}})
+
+    def test_support_does_not_use_character_level(self):
+        item=main.parse('Rarity: Gem\nZenith I\n--------\nRequirements:\nLevel: 80')
+        self.assertIsNone(item['level'])
+        self.assertEqual(main.gem_filters(item),{'misc_filters':{'filters':{'corrupted':{'option':'false'}}}})
+
+    def test_uncut(self):
+        for name in ('Uncut Skill Gem (Level 20)','Uncut Spirit Gem (Level 12)','Uncut Support Gem'):
+            item=main.parse('Rarity: Currency\n'+name)
+            self.assertEqual((item['rarity'],item['base'],main.gem_filters(item)),('Gem',name,{}))
+        item=main.parse('Rarity: Normal\nUncut Skill Gem\n--------\nLevel: 19')
+        self.assertEqual(item['base'],'Uncut Skill Gem (Level 19)')
+        with self.assertRaisesRegex(ValueError,'level missing'):
+            main.parse('Rarity: Currency\nUncut Skill Gem')
+
+    @patch('main.request')
+    def test_catalogue(self,req):
+        self.assertEqual(main.stage_for(main.TRADE+'data/items'),'Gem catalogue')
+        req.return_value={'result':[{'id':'currency','entries':[{'type':'Divine Orb'}]},
+            {'id':'gem','entries':[{'type':'Spark'},{'type':'Spark'},{'type':'Uncut Skill Gem'},
+                                   {'type':'Uncut Skill Gem (Level 20)'},{'type':'Arc'}]}]}
+        self.assertEqual(main.run('gems','','',[])['gems'],['Arc','Spark','Uncut Skill Gem (Level 20)'])
+
+    @patch('main.leagues',return_value=['Standard'])
+    @patch('main.request')
+    def test_same_gem_across_fallback(self,req,_):
+        req.return_value={'total':0,'result':[]}
+        data=main.run('auto','Rarity: Gem\nSpark\n--------\nLevel: 18\nQuality: 0\nSockets: 4','Standard',[])
+        self.assertEqual((data['total'],data['sample']),('0',0))
+        q1,q2=[call.args[1]['query'] for call in req.call_args_list]
+        self.assertEqual((q1['status']['option'],q2['status']['option']),('available','any'))
+        self.assertEqual(q1['filters'],q2['filters'])
+        self.assertEqual(q1['type'],q2['type'])
+        self.assertEqual(q2['filters']['type_filters']['filters']['quality'],{'min':0,'max':0})
+        self.assertEqual(q2['filters']['misc_filters']['filters']['gem_sockets'],{'min':4,'max':4})
+
+class QuoteTests(unittest.TestCase):
+    @patch('main.leagues',return_value=['Standard'])
+    @patch('main.request')
+    def test_inexact_and_priced_only(self,req,_):
+        req.side_effect=[{'result':[str(i) for i in range(12)],'total':10000,'inexact':True,'id':'q'},
+            {'result':[None,{'listing':{}},*({'listing':{'price':{'currency':k,'amount':v}}}
+                        for k,v in [('exalted',2),('exalted',4),('divine',1),('exalted',0)])]}]
+        item=dict(name='Grim Knot',base='Gold Ring',rarity='Rare',
+                  mods=[dict(label='+40% to Fire Resistance',id='fire',roll=40,min=32)])
+        result=main.price(item,'Standard',[],True)
+        self.assertIn('fetch/0,1,2,3,4,5,6,7,8,9?',req.call_args_list[1].args[0])
+        self.assertEqual((result['total'],result['sample']),('10,000+',3))
+        self.assertEqual(result['details'],['Min +32% to Fire Resistance'])
+        self.assertEqual(result['quotes'],[
+            dict(code='ex',name='Exalted',amount='3',low='2',high='4',count=2),
+            dict(code='div',name='Divine',amount='1',low='1',high='1',count=1)])
+
+    def test_counts(self):
+        self.assertIsNone(main.match_total({}))
+        self.assertEqual(main.match_total({'total':40}),'40')
+        self.assertEqual(main.match_total({'total':10000}),'10,000')

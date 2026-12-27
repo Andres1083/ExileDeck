@@ -61,7 +61,7 @@ class Panel:
         self.ctx=bind(self.c,'cairo_create',P,P)(self.surface)
         self.buf=buf
 
-    def draw(self,rows,title,subtitle):
+    def draw(self,rows,title,subtitle,card=None):
         c=self.c
         def op(name,*types):
             f=bind(c,'cairo_'+name,None,P,*types)
@@ -87,7 +87,82 @@ class Panel:
         op('scale',D,D)(scale,scale)
         op('select_font_face',S,I,I)(b'sans',0,1)
         width=self.w/scale
-        if not rows:
+        muted=(.65,.74,.81,1)
+        arc=op('arc',D,D,D,D,D)
+        extents=bind(c,'cairo_text_extents',None,P,S,P)
+        def measure(txt,size):
+            font(size)
+            metrics=(D*6)()
+            extents(self.ctx,txt.encode(),metrics)
+            return metrics[4]
+        def fit(x,y,txt,size,col,available,right=False):
+            while size>12 and measure(txt,size)>available:
+                size-=1
+            if measure(txt,size)>available:
+                while txt and measure(txt+'…',size)>available:
+                    txt=txt[:-1]
+                txt+='…'
+            label(x-measure(txt,size) if right else x,y,txt,size,col)
+        def badge(x,y,code,r):
+            tint={'ex':gold,'div':(.83,.77,1,1),'c':(.61,.86,1,1)}.get(code,cyan)
+            for radius,rgba in ((r,tint),(r-1.5,(.08,.12,.16,1))):
+                color(*rgba);arc(x,y,radius,0,6.28319);fill()
+            size=min(r+1,round(2*r/max(1,len(code)*.85)))
+            label(x-measure(code,size)/2,y+size*.32,code,size,tint)
+        if card:
+            item=card['item']
+            res=card['result']
+            quotes=res.get('quotes',[])
+            lines=quotes[:4]
+            is_trade='sample' in res
+            info=res.get('details',[])
+            if item['rarity']=='Gem':
+                info=['  ·  '.join(info)] if info else []
+            if len(quotes)>4:
+                info=info+[f"+ {len(quotes)-4} more currencies in DeckQuote"]
+            x,y,w=24,66,450
+            h=126+len(lines)*45+22*len(info)+(42 if is_trade else 0)
+            box(x,y,w,h,cyan)
+            start=x+18
+            end=x+w-17
+            kind=item['rarity'].upper()
+            if item['name']!=item['base']:
+                kind+='   /   '+item['base']
+            fit(start,y+23,kind,14,cyan,194)
+            fit(end,y+23,card['league'],13,muted,207,True)
+            fit(start,y+55,item['name'],25,white,w-34)
+            top=y+70
+            if is_trade:
+                count=res.get('total')
+                sample=res['sample']
+                color(.09,.17,.22,1);rect(x+3,top,w-3,35);fill()
+                txt=(count+(' match' if count=='1' else ' matches')) if count else 'Matches unknown'
+                fit(start,top+23,txt,17,white,200)
+                fit(end,top+23,f"{sample} {'price' if sample==1 else 'prices'} used",15,gold if sample<3 else cyan,204,True)
+                top+=42
+            if not lines:
+                label(start,top+16,'No priced listings found',15,gold)
+            else:
+                label(start,top+16,'MEDIAN ASK' if is_trade else 'PER UNIT',12,muted)
+            if is_trade and lines:
+                fit(end,top+16,'RANGE    /    COUNT',12,muted,198,True)
+            for row in lines:
+                top+=45
+                fit(start,top+6,row['amount'],23,white,89)
+                badge(start+109,top-2,row['code'],17)
+                fit(start+134,top+4,'('+row['name']+')',16,white,142)
+                if is_trade:
+                    span=f"{row['low']}–{row['high']}" if row['low']!=row['high'] else row['low']
+                    fit(end,top+4,f"{span}   /   {row['count']}",16,muted,132,True)
+            color(.14,.22,.28,1);rect(start,top+23,w-35,1);fill()
+            method=res.get('match','poe.ninja')
+            if res.get('attempts',1)>1:
+                method+=f"   ·   Step {res['attempts']}"
+            fit(start,top+45,method,15,gold if 'Base only' in method or 'Offline' in method else cyan,w-35)
+            for note in info:
+                top+=22
+                fit(start,top+45,note,15,muted,w-35)
+        elif not rows:
             lines=textwrap.wrap(subtitle,36)[:4]
             x=(width-440)/2
             box(x,32,440,54+25*len(lines),cyan)
@@ -98,7 +173,7 @@ class Panel:
             used=[]
             for r in rows:
                 left,top,right,bottom=[float(v) for v in r['box']]
-                w=132
+                w=180 if r.get("coin") else 90
                 x=right*width+8
                 if x+w>width-5: x=max(4,left*width-w-8)
                 y=max(3,min(761,(top+bottom)*400-17))
@@ -108,7 +183,12 @@ class Panel:
                 used.append((x,y))
                 accent=gold if r.get('best') else cyan
                 box(x,y,w,34,accent)
-                label(x+9,y+23,r['price'][:14],16,accent)
+                if r.get('coin'):
+                    fit(x+9,y+23,r['price'].split()[0],16,accent,54)
+                    badge(x+79,y+17,r['coin']['code'],14)
+                    fit(x+99,y+22,'('+r['coin']['name']+')',14,white,w-102)
+                else:
+                    label(x+9,y+23,r['price'][:14],16,accent)
             box(14,752, min(width-28,465),34,cyan)
             label(25,775,subtitle[:45],15,white)
         bind(c,'cairo_surface_flush',None,P)(self.surface)

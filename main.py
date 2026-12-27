@@ -21,7 +21,7 @@ NINJA = "https://poe.ninja/poe2/api/economy/exchange/current/overview?"
 cache = {}
 wait_until = {}
 lock = asyncio.Lock()
-AGENT = "DeckQuote/0.3.0 (Steam Deck; personal use)"
+AGENT = "DeckQuote/0.4.0 (Steam Deck; personal use)"
 INDEX = 'https://poe.ninja/poe2/api/data/index-state'
 
 
@@ -55,7 +55,7 @@ def stage_for(url):
     if url.startswith(NINJA):
         return 'Currency'
     for prefix, label in [('data/leagues','Leagues'),('data/stats','Modifiers'),
-                          ('search/','Search'),('fetch/','Listings')]:
+                          ('data/items','Gem catalogue'),('search/','Search'),('fetch/','Listings')]:
         if url.startswith(TRADE+prefix):
             return label
     raise ValueError('Unsupported market address.')
@@ -368,6 +368,93 @@ def valid(raw):
     return len(raw) < 16000 and bool(re.match(r'^(Item Class: [^\n]+\n)?Rarity: ',raw))
 
 
+def gem_names():
+    groups = request(TRADE+'data/items',ttl=86400)['result']
+    names = {e['type'] for group in groups if group.get('id')=='gem'
+             for e in group.get('entries',[]) if isinstance(e.get('type'),str)
+             and e['type'] not in ('Uncut Skill Gem','Uncut Spirit Gem')}
+    if not names:
+        raise ValueError('No gem names returned. Try F8 on a gem.')
+    return sorted(names,key=str.casefold)
+
+
+def gem_info(raw, name):
+    """Read gem-level properties before requirements. Never use required character level."""
+    uncut = re.fullmatch(r'(Uncut (?:Spirit|Skill|Support) Gem)(?: \(Level (\d+)\))?',name)
+    properties = re.split(r'(?m)^(?:Requirements:|Requires:|Requires Level )',raw,1)[0]
+
+    def number(field):
+        m = re.search(r'(?m)^'+field+r':\s*\+?(\d+)',properties)
+        return int(m[1]) if m else None
+
+    level = number(r'(?:Gem )?Level')
+    if uncut:
+        level = int(uncut[2]) if uncut[2] else level
+        if not level and uncut[1]!='Uncut Support Gem':
+            raise ValueError('Uncut gem level missing.')
+        base = uncut[1]+(f' (Level {level})' if level else '')
+        return dict(uncut=True,base=base,level=level,details=['Uncut'])
+    quality = number('Quality')
+    sockets = None
+    m = re.search(r'(?m)^(?:Support )?Sockets:[ \t]*([^\r\n]+)',raw)
+    if m:
+        symbols = m[1].strip()
+        if symbols.isdigit():
+            sockets = int(symbols)
+        elif re.fullmatch(r'[RGBWASD -]+',symbols):
+            sockets = len(re.findall('[RGBWASD]',symbols))
+    corrupted = 'Corrupted' in raw.splitlines()
+    details = []
+    if level is not None:
+        details.append(f'Level {level}')
+    if quality is not None:
+        details.append(f'{quality}% quality')
+    if sockets is not None:
+        details.append(f'{sockets} sockets')
+    details.append('Corrupted' if corrupted else 'Uncorrupted')
+    return dict(uncut=False,level=level,quality=quality,sockets=sockets,corrupted=corrupted,details=details)
+
+
+def gem_filters(item):
+    if item['uncut']:
+        return {}
+    def exact(v):
+        return {'min':v,'max':v}
+    misc={'corrupted':{'option':str(item['corrupted']).lower()}}
+    for prop,key in [('level','gem_level'),('sockets','gem_sockets')]:
+        if item.get(prop) is not None:
+            misc[key]=exact(item[prop])
+    result={'misc_filters':{'filters':misc}}
+    if item.get('quality') is not None:
+        result['type_filters']={'filters':{'quality':exact(item['quality'])}}
+    return result
+
+
+COINS = {'exalted':'ex','divine':'div','chaos':'c','regal':'reg','alch':'alch',
+         'chance':'ch','annul':'ann','mirror':'mir','vaal':'v','transmute':'tr',
+         'augment':'aug','chaos-orb':'c','exalted-orb':'ex','divine-orb':'div'}
+
+
+def coin(key):
+    name = {'alch':'Alchemy','annul':'Annulment','augment':'Augmentation',
+            'transmute':'Transmutation'}.get(key,key.replace('-',' ').title())
+    return dict(code=COINS.get(key,key[:4]),name=name)
+
+
+def quote_line(currency,amount,values=None):
+    row = dict(**coin(currency),amount=f'{amount:,.5g}')
+    if values:
+        row.update(low=f'{min(values):g}',high=f'{max(values):g}',count=len(values))
+    return row
+
+
+def match_total(result):
+    total = result.get('total')
+    if not isinstance(total,int) or total<0:
+        return None
+    return f"{total:,}"+('+' if result.get('inexact') else '')
+
+
 def parse(raw):
     if not valid(raw):
         raise ValueError("No item found. Select an English item and press F8.")
@@ -375,8 +462,11 @@ def parse(raw):
     header = parts[0].splitlines()
     rarity = next(line[8:] for line in header if line.startswith('Rarity: '))
     names = header[header.index('Rarity: '+rarity)+1:]
-    if rarity not in ['Rare','Unique','Normal','Currency'] or not names or len(names)>2:
-        raise ValueError("Use rare, unique or normal gear, or a currency item.")
+    if names and (re.fullmatch(r'Uncut (Skill|Support|Spirit) Gem(?: \(Level \d+\))?',names[-1]) or
+                  re.match(r'Item Class: (?:Skill|Support|Spirit|Meta) Gems?$',header[0])):
+        rarity='Gem'
+    if rarity not in ['Rare','Unique','Normal','Currency','Gem'] or not names or len(names)>2:
+        raise ValueError("Use gear, a gem or currency.")
     if 'Unidentified' in raw.splitlines() and rarity=='Unique':
         raise ValueError("Identify this unique before checking its price.")
     if any(len(n)>100 or not n.strip() for n in names):
@@ -384,6 +474,9 @@ def parse(raw):
     if rarity=='Normal' and names[-1].startswith('Superior '):
         names[-1]=names[-1][9:]
     item = dict(name=names[0],base=names[-1],rarity=rarity,mods=[])
+    if rarity=='Gem':
+        item.update(gem_info(raw,names[-1]))
+        item['name']=item['base']
     if rarity=='Rare':
         groups = request(TRADE+'data/stats',ttl=86400)['result']
         stats = {e['text'].replace('+#','#'):e['id'] for g in groups if isinstance(g,dict) and g.get('id')=='explicit'
@@ -415,7 +508,7 @@ def currency(name, league):
         (x.get('primaryValue') for x in data.get('lines') or [] if isinstance(x,dict) and ident and x.get('id')==ident),None)
     if not value:
         raise ValueError("No poe.ninja currency quote for this item and league.")
-    return dict(source="poe.ninja · per unit",rows=[f"{value*r:,.5g} {k}" for k,r in rates.items() if k!=ident])
+    return dict(source="poe.ninja · per unit",quotes=[quote_line(k,value*r) for k,r in rates.items() if k!=ident],rows=[f"{value*r:,.5g} {k}" for k,r in rates.items() if k!=ident])
 
 
 def priority(mod):
@@ -453,8 +546,10 @@ def plans(item, selected, auto):
         seen.add(key)
         if item['rarity']=='Rare':
             match=f"{len(bounds)} mod{'s' if len(bounds)>1 else ''} · {percent}%" if bounds else "Base only"
+        elif item['rarity']=='Gem':
+            match='Same gem'
         else:
-            match="Same unique" if item['rarity']=='Unique' else "Same base"
+            match='Same unique' if item['rarity']=='Unique' else "Same base"
         if status=='any':
             match="Offline possible · "+match
         yield status,bounds,match
@@ -464,12 +559,15 @@ def trade_rows(item, league, status, bounds):
     filters = [dict(id=stat,value={'min':minimum}) for stat,minimum in bounds.items()]
     q = dict(status={'option':status},type=item['base'],stats=[dict(type='and',filters=filters)],
              filters={'type_filters':{'filters':{'rarity':{'option':item['rarity'].lower()}}}})
+    if item['rarity']=='Gem':
+        q['filters']=gem_filters(item)
     if item['rarity']=='Unique':
         q['name']=item['name']
     result = request(TRADE+'search/poe2/'+quote(league,safe=''),dict(query=q,sort={'price':'asc'}),60)
     ids = result['result'][:10]
+    summary=dict(total=match_total(result),sample=0,quotes=[],rows=[])
     if not ids:
-        return []
+        return summary
     url = TRADE+'fetch/'+','.join(ids)+'?'+urlencode({'query':result['id'],'realm':'poe2'})
     groups = defaultdict(list)
     for entry in request(url,ttl=60)['result']:
@@ -478,8 +576,11 @@ def trade_rows(item, league, status, bounds):
         p = entry['listing'].get('price')
         if isinstance(p,dict) and p.get('currency') and isinstance(p.get('amount'),(int,float)) and p['amount']>0:
             groups[p['currency']].append(p['amount'])
-    return [f"{median(v):g} {k}  ·  {min(v):g}–{max(v):g}  (n={len(v)})"
+    summary['sample']=sum(map(len,groups.values()))
+    summary['quotes']=[quote_line(k,median(v),v) for k,v in sorted(groups.items(),key=lambda x:-len(x[1]))]
+    summary['rows']=[f"{median(v):g} {k}  ·  {min(v):g}–{max(v):g}  (n={len(v)})"
             for k,v in sorted(groups.items(),key=lambda x:-len(x[1]))]
+    return summary
 
 
 def price(item,league,selected,auto=False):
@@ -488,14 +589,23 @@ def price(item,league,selected,auto=False):
     if item['rarity']=='Currency':
         return currency(item['name'],league)
     for attempt,(status,bounds,match) in enumerate(plans(item,selected,auto),1):
-        rows=trade_rows(item,league,status,bounds)
-        if rows:
-            return dict(source="Trade · lowest listings · median",rows=rows,match=match,
+        summary=trade_rows(item,league,status,bounds)
+        if summary['rows']:
+            details=item.get('details',[])[:]
+            for m in item['mods']:
+                if m['id'] in bounds:
+                    label=re.sub(r'\d+(?:\.\d+)?',str(bounds[m['id']]),m['label'],count=1)
+                    details.append('Min '+label)
+            if item['rarity']=='Unique':
+                details.append('All rolls and variants')
+            if item['rarity']=='Rare' and not bounds:
+                details.append('Reference only · modifiers ignored')
+            return dict(source="Trade · lowest listings · median",**summary,match=match,details=details,
                         bounds=bounds,attempts=attempt,automatic=auto)
     if auto:
-        return dict(error=f"No priced matches for {item['base']} in {league} after {attempt} searches.",
-                    automatic=True,attempts=attempt,bounds={})
-    return dict(error="No priced matches for this selection.",automatic=False)
+        return dict(match=match, details=item.get('details',[]),error=f"No priced matches for {item['base']} in {league} after {attempt} searches.",
+                    automatic=True,attempts=attempt,bounds={},total=summary["total"],sample=0)
+    return dict(match=match,error="No priced matches for this selection.",automatic=False,total=summary["total"],sample=0)
 
 def run(action,raw,league,selected):
     try:
@@ -503,6 +613,8 @@ def run(action,raw,league,selected):
             return diagnostics(league)
         if action=='leagues':
             return league_info()
+        if action=='gems':
+            return dict(gems=gem_names())
         if action=='read':
             return dict(item=parse(raw),raw=raw)
         if action in ('auto','price'):
@@ -557,7 +669,9 @@ def reward_prices(rows, league):
         price='N/A'
         if value:
             price=f"{value:.3g} div" if value>=1 or not rate else f"{value*rate:.3g} ex"
-        out.append(dict(box=row['box'],name=name,stack=count,price=price,value=value))
+        currency='divine' if value and (value>=1 or not rate) else 'exalted'
+        out.append(dict(box=row['box'],name=name,stack=count,price=price,value=value,
+                        coin=coin(currency) if value else None))
     maximum=max((r['value'] or 0 for r in out),default=0)
     for row in out:
         row['best']=bool(maximum and row['value']==maximum)
@@ -630,12 +744,12 @@ class Plugin:
             self.panel.close()
             self.panel=None
 
-    def display(self,rows,title,subtitle,duration=10):
+    def display(self,rows,title,subtitle,duration=10,card=None):
         self.hide()
         try:
             from dqpanel import Panel
             self.panel=Panel()
-            self.panel.draw(rows,title,subtitle)
+            self.panel.draw(rows,title,subtitle,card)
             self.timer=asyncio.get_running_loop().call_later(duration,self.hide)
         except (OSError,RuntimeError,ImportError,AttributeError,ValueError):
             self.hide()
@@ -661,7 +775,14 @@ class Plugin:
             return base64.b64encode(part).decode('ascii')
         return ''
 
+    async def show_quote(self,item,result,league):
+        if not self.history:
+            self.last=''
+        card=dict(item=item,result=result,league=league)
+        self.display([],item['name'],'',duration=13,card=card)
+
     async def show(self,title,message):
+        self.history=[]
         self.last=str(title)[:50]+' · '+str(message)[:150]
         self.display([],str(title)[:50],str(message)[:150])
 
