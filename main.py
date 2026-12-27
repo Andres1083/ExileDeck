@@ -22,7 +22,7 @@ NINJA = "https://poe.ninja/poe2/api/economy/exchange/current/overview?"
 cache = {}
 wait_until = {}
 lock = asyncio.Lock()
-AGENT = "ExileDeck/0.8.0 (Steam Deck; personal use)"
+AGENT = "ExileDeck/0.8.1 (Steam Deck; personal use)"
 INDEX = 'https://poe.ninja/poe2/api/data/index-state'
 
 
@@ -264,6 +264,7 @@ HOTKEYS = {
 }
 active_hotkey = 'F9'
 active_rune_hotkey = 'F10'
+active_ss_hotkey = 'F11'
 
 
 def _clean_env():
@@ -297,8 +298,8 @@ def find_gamescope_node(env):
     return fallback
 
 
-def capture_pipewire():
-    """Capture one JPEG frame directly from Gamescope's PipeWire stream without saving a Steam screenshot."""
+def capture_pipewire(fmt='jpg'):
+    """Capture one frame directly from Gamescope's PipeWire stream without saving a Steam screenshot."""
     env = _clean_env()
     gst = '/usr/bin/gst-launch-1.0'
     if not os.path.isfile(gst):
@@ -308,16 +309,19 @@ def capture_pipewire():
         os.makedirs(out_dir, exist_ok=True)
     except OSError:
         return b''
-    out_path = os.path.join(out_dir, f'rune_{os.getpid()}.jpg')
+    ext = 'png' if fmt == 'png' else 'jpg'
+    magic = b'\x89PNG' if fmt == 'png' else b'\xff\xd8'
+    enc = ['pngenc'] if fmt == 'png' else ['jpegenc', 'quality=92']
+    out_path = os.path.join(out_dir, f'cap_{os.getpid()}.{ext}')
     node_id = find_gamescope_node(env)
     src = ['pipewiresrc', f'path={node_id}', 'num-buffers=1'] if node_id else ['pipewiresrc', 'num-buffers=1']
-    args = [gst, '-q', *src, '!', 'videoconvert', '!', 'jpegenc', 'quality=92', '!', 'filesink', f'location={out_path}']
+    args = [gst, '-q', *src, '!', 'videoconvert', '!', *enc, '!', 'filesink', f'location={out_path}']
     try:
         proc = subprocess.run(args, capture_output=True, timeout=4, env=env)
-        if proc.returncode == 0 and os.path.isfile(out_path) and 0 < os.path.getsize(out_path) < 12 * 1024 * 1024:
+        if proc.returncode == 0 and os.path.isfile(out_path) and 0 < os.path.getsize(out_path) < 20 * 1024 * 1024:
             with open(out_path, 'rb') as f:
                 data = f.read()
-            if data.startswith(b'\xff\xd8'):
+            if data.startswith(magic):
                 return data
     except (OSError, subprocess.TimeoutExpired):
         pass
@@ -426,7 +430,7 @@ def capture_x11(display_name):
 
 
 def capture_frame(display_name=None):
-    data = capture_pipewire()
+    data = capture_pipewire('jpg')
     if data:
         return data
     for disp in dict.fromkeys([display_name, os.getenv('DISPLAY', ':0'), ':1', ':0']):
@@ -438,8 +442,33 @@ def capture_frame(display_name=None):
     return b''
 
 
+def save_screenshot():
+    """Capture the full composited Gamescope screen (game + overlay) to ~/Pictures/ExileDeck/."""
+    from pathlib import Path
+    data = capture_pipewire('png')
+    ext = 'png'
+    if not data:
+        data = capture_pipewire('jpg')
+        ext = 'jpg'
+    if not data:
+        data = capture_frame()
+        ext = 'bmp' if data.startswith(b'BM') else 'jpg'
+    if not data:
+        return dict(ok=False, error='Screen capture unavailable on this session.')
+    home = Path(os.getenv('DECKY_USER_HOME') or ('/home/deck' if os.path.isdir('/home/deck') else str(Path.home())))
+    folder = home / 'Pictures' / 'ExileDeck'
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+        out = folder / f'exiledeck_{stamp}.{ext}'
+        out.write_bytes(data)
+        return dict(ok=True, path=str(out), name=out.name)
+    except OSError as e:
+        return dict(ok=False, error=f'Cannot save screenshot: {e}')
+
+
 class Hotkey:
-    """Observe configured item (F9) and Runeshape (F10) hotkeys on one XWayland display."""
+    """Observe configured item (F9), Runeshape (F10), and screenshot (F11) hotkeys on one XWayland display."""
     def __init__(self, name):
         import ctypes as c
         self.name = name
@@ -460,10 +489,13 @@ class Hotkey:
             raise OSError("No X display")
         self.bound_name=''
         self.bound_rune=''
+        self.bound_ss=''
         self.keys=[0,0,0,0]
         self.rune_key=0
+        self.ss_key=0
         self.down=False
         self.rune_down=False
+        self.ss_down=False
         self.sync_key()
 
     def sync_key(self):
@@ -477,6 +509,11 @@ class Hotkey:
             self.rune_key=self.x.XKeysymToKeycode(self.d,sym) if sym else 0
             self.bound_rune=active_rune_hotkey
             self.rune_down=False
+        if self.bound_ss!=active_ss_hotkey:
+            sym=HOTKEYS.get(active_ss_hotkey)
+            self.ss_key=self.x.XKeysymToKeycode(self.d,sym) if sym else 0
+            self.bound_ss=active_ss_hotkey
+            self.ss_down=False
 
     def focused(self):
         c=self.c
@@ -501,6 +538,11 @@ class Hotkey:
         rdown=held(self.rune_key)
         redge=rdown and not self.rune_down
         self.rune_down=rdown
+        sdown=held(self.ss_key)
+        sedge=sdown and not self.ss_down
+        self.ss_down=sdown
+        if sedge and self.ss_key and self.ss_key not in (self.keys[0], self.rune_key) and not any(map(held,self.keys[1:])):
+            return 'ss'
         if edge and all(self.keys) and not any(map(held,self.keys[1:])) and self.focused():
             return 'item'
         if redge and self.rune_key and self.rune_key!=self.keys[0] and not any(map(held,self.keys[1:])) and self.focused():
@@ -567,6 +609,7 @@ async def watch(plugin):
     import decky
     displays={}
     retry=0
+    last_ss=0.0
     try:
         while True:
             if time.monotonic()>=retry:
@@ -579,6 +622,12 @@ async def watch(plugin):
                             continue
             for screen in displays.values():
                 hit=screen.poll()
+                if hit=='ss':
+                    now=time.monotonic()
+                    if now-last_ss>1.2:
+                        last_ss=now
+                        await plugin.take_screenshot()
+                    break
                 if hit=='item':
                     try:
                         raw=await asyncio.to_thread(screen.scan)
@@ -1545,6 +1594,20 @@ class Plugin:
         if isinstance(key,str) and (key in HOTKEYS or key=='Off'):
             active_rune_hotkey=key
         return active_rune_hotkey
+
+    async def set_ss_hotkey(self,key):
+        global active_ss_hotkey
+        if isinstance(key,str) and (key in HOTKEYS or key=='Off'):
+            active_ss_hotkey=key
+        return active_ss_hotkey
+
+    async def take_screenshot(self):
+        res=await asyncio.to_thread(save_screenshot)
+        if res.get('ok'):
+            self.last='Saved SS: ~/Pictures/ExileDeck/'+res['name']
+        else:
+            self.last=res.get('error','Screenshot failed.')
+        return res
 
     async def query(self,action,raw,league,selected):
         async with lock:
