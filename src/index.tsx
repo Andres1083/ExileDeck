@@ -21,7 +21,19 @@ type Mod={id:string,label:string,roll:number|null,min:number|null,kind?:string,t
 type Gear={name:string,base:string,rarity:string,category?:string,category_label?:string,ilvl?:number,corrupted?:boolean,mods:Mod[],unmatched?:string[]};
 type Coin={code:string,name:string,icon?:string,icon_path?:string};
 type Quote=Coin & {amount:string,low?:string,high?:string,count?:number};
-type Listing=Coin & {amount:string,age:string};
+type Listing=Coin & {
+  amount:string,
+  age:string,
+  item_name?:string,
+  base?:string,
+  ilvl?:number,
+  corrupted?:boolean,
+  props?:string[],
+  implicits?:string[],
+  runes?:string[],
+  fractured?:string[],
+  explicits?:string[],
+};
 type SearchFilters={match_base:boolean,use_ilvl:boolean,corrupted:"any"|"true"|"false",status:"available"|"any",percent:number};
 type SearchPayload=SearchFilters & {mods:string[]|Record<string,number|null>};
 type Reply={checkedAt?:string,quotes?:Quote[],listings?:Listing[],total?:string|null,sample?:number,details?:string[],gems?:string[],match?:string,scope?:string,filters?:SearchFilters,bounds?:Record<string,number|null>,attempts?:number,automatic?:boolean,warning?:string,error?:string,leagues?:string[],item?:Gear,raw?:string,source?:string,rows?:string[]};
@@ -226,6 +238,7 @@ function PriceOverlayModal({
   });
   const [dirty,setDirty]=useState(false);
   const [ssNote,setSsNote]=useState("");
+  const [inspectIdx,setInspectIdx]=useState<number|null>(null);
 
   async function snapScreen(){
     setSsNote("Saving…");
@@ -317,6 +330,7 @@ function PriceOverlayModal({
         lastQuote={raw,league,result:quote};
       }
       setResult(quote);
+      setInspectIdx(null);
       setDirty(false);
     }catch{
       setResult({error:"Trade search failed."});
@@ -334,6 +348,7 @@ function PriceOverlayModal({
         lastQuote={raw,league,result:quote};
       }
       setResult(quote);
+      setInspectIdx(null);
       const b=quote.bounds||{};
       const next:Record<string,number|null>={};
       for(const m of item.mods){
@@ -491,15 +506,17 @@ function PriceOverlayModal({
       </Focusable>}
 
       {/* Two-Column Content */}
-      <div style={{display:"flex",gap:14,alignItems:"flex-start"}}>
-        {/* Left: Prices & Listings */}
-        <div style={{
-          flex:"0 0 38%",
+      <Focusable flow-children="row" style={{display:"flex",gap:14,alignItems:"flex-start"}}>
+        {/* Left: Prices, Selectable Listings & Item Inspector */}
+        <Focusable flow-children="column" style={{
+          flex:"0 0 41%",
           background:"#122431",
           borderRadius:6,
           padding:"10px 12px",
           border:"1px solid #243b49",
           boxSizing:"border-box",
+          maxHeight:375,
+          overflowY:"auto",
         }}>
           {dirty && <div style={{background:"#3b2f12",color:"#ffd487",padding:"4px 8px",borderRadius:4,fontSize:11,fontWeight:600,marginBottom:8}}>
             Filters changed — press Search
@@ -520,22 +537,67 @@ function PriceOverlayModal({
             </div>}
           </div>)}
           {!!result.listings?.length && <div style={{marginTop:8}}>
-            <div style={{fontSize:10,letterSpacing:.8,color:"#8fa9ba",marginBottom:4}}>LOWEST LISTINGS</div>
-            <div style={{display:"flex",flexWrap:"wrap",gap:"4px 6px"}}>
-              {result.listings.slice(0,8).map((l,i)=><span key={i} style={{
-                display:"inline-flex",alignItems:"center",gap:4,
-                background:"#1a303e",padding:"3px 6px",borderRadius:4,fontSize:12,color:"#edf5fa"
-              }}>
-                <span>{l.amount}</span>
-                <CoinIcon coin={l} size={16}/>
-                {l.age && <span style={{color:"#8fa9ba",fontSize:11}}>{l.age}</span>}
-              </span>)}
+            <div style={{fontSize:10,letterSpacing:.8,color:"#8fa9ba",marginBottom:5}}>
+              LOWEST LISTINGS <span style={{color:"#64d5bd"}}>(press A to inspect item)</span>
             </div>
+            <Focusable flow-children="row" style={{display:"flex",flexWrap:"wrap",gap:"5px 6px",padding:"2px 0"}}>
+              {result.listings.slice(0,10).map((l,i)=>{
+                const selected=inspectIdx===i;
+                return <DialogButton
+                  key={i}
+                  className="exiledeck-btn"
+                  onClick={()=>setInspectIdx(selected?null:i)}
+                  style={{
+                    display:"inline-flex",alignItems:"center",gap:4,
+                    padding:"3px 7px",minWidth:0,borderRadius:4,fontSize:12,lineHeight:"16px",
+                    background:selected?"#234d5b":"#1a303e",
+                    color:"#edf5fa",
+                    border:selected?"1px solid #ffce6b":"1px solid #2b4554",
+                  }}
+                >
+                  <span>{l.amount}</span>
+                  <CoinIcon coin={l} size={15}/>
+                  {l.age && <span style={{color:"#9ab4c4",fontSize:11}}>{l.age}</span>}
+                </DialogButton>;
+              })}
+            </Focusable>
           </div>}
+          {inspectIdx!==null && result.listings?.[inspectIdx] && (()=>{
+            const l=result.listings[inspectIdx];
+            const hasDetails=Boolean(l.item_name || l.base || l.props?.length || l.implicits?.length || l.runes?.length || l.fractured?.length || l.explicits?.length);
+            return <div style={{
+              marginTop:9,
+              background:"#0a141c",
+              border:"1px solid #ffce6b",
+              borderRadius:5,
+              padding:"8px 10px",
+              fontSize:12,
+              lineHeight:1.4,
+            }}>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:6,marginBottom:4}}>
+                <span style={{color:"#ffce6b",fontWeight:700,fontSize:13}}>{l.item_name || l.base || "Listed Item"}</span>
+                <Amount coin={l} amount={l.amount} size={16} showName={false}/>
+              </div>
+              <div style={{fontSize:11,color:"#9bb4c4",marginBottom:4}}>
+                {l.base && l.base!==l.item_name ? l.base : ""}
+                {l.ilvl ? `${l.base && l.base!==l.item_name ? " · " : ""}iLvl ${l.ilvl}` : ""}
+                {l.corrupted ? " · CORRUPTED" : ""}
+                {l.age ? ` · ${l.age} ago` : ""}
+              </div>
+              {!!l.props?.length && <div style={{fontSize:11,color:"#cbdbe6",marginBottom:4,paddingBottom:4,borderBottom:"1px solid #1f3340"}}>
+                {l.props.join(" · ")}
+              </div>}
+              {!hasDetails && <div style={{color:"#8fa9ba",fontSize:11}}>No item modifiers returned for this listing.</div>}
+              {l.implicits?.map((m,idx)=><div key={"imp"+idx} style={{color:"#78decc"}}>[IMP] {m}</div>)}
+              {l.runes?.map((m,idx)=><div key={"run"+idx} style={{color:"#ffd487"}}>[RUNE] {m}</div>)}
+              {l.fractured?.map((m,idx)=><div key={"fra"+idx} style={{color:"#e8c57b"}}>[FRAC] {m}</div>)}
+              {l.explicits?.map((m,idx)=><div key={"exp"+idx} style={{color:"#a8ccf0"}}>{m}</div>)}
+            </div>;
+          })()}
           {result.match && <div style={{marginTop:8,fontSize:12,fontWeight:600,color:/Base only|Offline/.test(result.match)?"#ffd487":"#78decc"}}>
             {result.automatic?"Auto":"Manual"} · {result.match}{(result.attempts||0)>1?" · Step "+result.attempts:""}
           </div>}
-        </div>
+        </Focusable>
 
         {/* Right: Full Interactive Mod Checklist */}
         <Focusable flow-children="column" style={{flex:1,minWidth:0,maxHeight:360,overflowY:"auto",padding:"4px 6px"}}>
@@ -595,7 +657,7 @@ function PriceOverlayModal({
             {item.unmatched.map((u,i)=><div key={i}>· {u}</div>)}
           </div>}
         </Focusable>
-      </div>
+      </Focusable>
     </Focusable>
   </ModalRoot>;
 }
@@ -1020,7 +1082,7 @@ function Panel(){
       {report.error||report.source}
       {report.rows?.map((line,i)=><div key={i} style={{color:line.endsWith("· OK")?"#78decc":"#ffd487"}}>{line}</div>)}
     </div></Row>}
-    <Row><div style={{fontSize:12,opacity:.8}}>v0.8.1 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
+    <Row><div style={{fontSize:12,opacity:.8}}>v0.9.0 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
   </PanelSection>
 }
 

@@ -22,7 +22,7 @@ NINJA = "https://poe.ninja/poe2/api/economy/exchange/current/overview?"
 cache = {}
 wait_until = {}
 lock = asyncio.Lock()
-AGENT = "ExileDeck/0.8.1 (Steam Deck; personal use)"
+AGENT = "ExileDeck/0.9.0 (Steam Deck; personal use)"
 INDEX = 'https://poe.ninja/poe2/api/data/index-state'
 
 
@@ -1209,6 +1209,51 @@ def plans(item, selected, auto):
         yield status, bounds, match, step_opts
 
 
+def summarize_listed_item(it):
+    if not isinstance(it, dict):
+        return {}
+    name = (it.get('name') or '').strip()
+    base = (it.get('baseType') or it.get('typeLine') or '').strip()
+    if not name:
+        name = base
+    props = []
+    for prop in (it.get('properties') or []):
+        if not isinstance(prop, dict):
+            continue
+        pname = (prop.get('name') or '').strip()
+        vals = prop.get('values') or []
+        if pname and vals and isinstance(vals[0], list) and vals[0]:
+            v = str(vals[0][0]).strip()
+            if v and any(k in pname for k in ('Armour', 'Evasion', 'Energy Shield', 'Spirit', 'Damage', 'Critical', 'Attacks', 'Block', 'Quality', 'Level')):
+                props.append(f"{pname}: {v}")
+        if len(props) >= 4:
+            break
+    out = {}
+    if name:
+        out['item_name'] = name
+    if base:
+        out['base'] = base
+    if isinstance(it.get('ilvl'), int) and it['ilvl'] > 0:
+        out['ilvl'] = it['ilvl']
+    if it.get('corrupted'):
+        out['corrupted'] = True
+    if props:
+        out['props'] = props
+    implicits = [str(m) for m in (it.get('implicitMods') or []) if m][:3]
+    runes = [str(m) for m in (it.get('runeMods') or []) + (it.get('enchantMods') or []) if m][:3]
+    fractured = [str(m) for m in (it.get('fracturedMods') or []) if m][:3]
+    explicits = [str(m) for m in (it.get('explicitMods') or []) + (it.get('desecratedMods') or []) if m][:8]
+    if implicits:
+        out['implicits'] = implicits
+    if runes:
+        out['runes'] = runes
+    if fractured:
+        out['fractured'] = fractured
+    if explicits:
+        out['explicits'] = explicits
+    return out
+
+
 def trade_rows(item, league, status, bounds, opts=None):
     opts = opts or {}
     filters = []
@@ -1247,12 +1292,14 @@ def trade_rows(item, league, status, bounds, opts=None):
         p = entry['listing'].get('price')
         if isinstance(p, dict) and p.get('currency') and isinstance(p.get('amount'), (int, float)) and p['amount'] > 0:
             groups[p['currency']].append(p['amount'])
-            if len(listings) < 8:
-                listings.append(dict(
+            if len(listings) < 10:
+                row = dict(
                     **coin(p['currency']),
                     amount=f"{p['amount']:,.5g}",
                     age=relative_time(entry['listing'].get('indexed', '')),
-                ))
+                )
+                row.update(summarize_listed_item(entry.get('item')))
+                listings.append(row)
     summary['sample'] = sum(map(len, groups.values()))
     summary['quotes'] = [quote_line(k, median(v), v) for k, v in sorted(groups.items(), key=lambda x: -len(x[1]))]
     summary['rows'] = [f"{median(v):g} {k}  ·  {min(v):g}–{max(v):g}  (n={len(v)})"

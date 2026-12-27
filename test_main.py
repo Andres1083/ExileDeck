@@ -365,4 +365,34 @@ class OverlayTests(unittest.TestCase):
             main.ICON_FILES.clear()
             main.ICON_DATA.clear()
 
+    @patch('main.leagues', return_value=['Standard'])
+    @patch('main.request')
+    def test_listing_item_details(self, req, _):
+        req.side_effect = [
+            {'result': ['1'], 'total': 1, 'id': 'q3'},
+            {'result': [{
+                'listing': {'indexed': '2026-12-27T21:55:00Z', 'price': {'currency': 'divine', 'amount': 2}},
+                'item': {
+                    'name': 'Kraken Jack',
+                    'baseType': 'Abyssal Cuirass',
+                    'ilvl': 82,
+                    'corrupted': True,
+                    'properties': [{'name': 'Armour', 'values': [['1100', 1]]}],
+                    'implicitMods': ['+20 to Spirit'],
+                    'explicitMods': ['+100 to maximum Life', '+40% to Lightning Resistance'],
+                }
+            }]}
+        ]
+        item = dict(name='Test', base='Abyssal Cuirass', rarity='Rare', mods=[])
+        res = main.price(item, 'Standard', [], auto=True)
+        l = res['listings'][0]
+        self.assertEqual(l['item_name'], 'Kraken Jack')
+        self.assertEqual(l['base'], 'Abyssal Cuirass')
+        self.assertEqual(l['ilvl'], 82)
+        self.assertTrue(l['corrupted'])
+        self.assertEqual(l['props'], ['Armour: 1100'])
+        self.assertEqual(l['implicits'], ['+20 to Spirit'])
+        self.assertEqual(l['explicits'], ['+100 to maximum Life', '+40% to Lightning Resistance'])
+
+
 
