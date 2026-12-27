@@ -72,27 +72,45 @@ class NetworkTests(unittest.TestCase):
     def test_tls_fallback(self,run,open_url):
         open_url.side_effect=main.URLError(main.ssl.SSLCertVerificationError('test'))
         run.return_value.returncode=0
-        run.return_value.stdout=b'{"result":[{"realm":"poe2","id":"A"}]}\n200'
-        self.assertEqual(main.leagues(),['A'])
+        run.return_value.stdout=b'HTTP/2 200\r\ncontent-type: application/json\r\n\r\n{"result":[{"realm":"poe2","id":"A"}]}'
+        with patch('main._read_disk_cache', return_value=None), patch('main._write_disk_cache'):
+            self.assertEqual(main.leagues(),['A'])
         self.assertNotIn('-k',run.call_args.args[0])
 
     @patch('main.urlopen')
     @patch('main.subprocess.run')
     def test_429_no_retry(self,run,open_url):
         open_url.side_effect=main.HTTPError(main.TRADE,429,'slow down',{'Retry-After':'45'},None)
-        with self.assertRaisesRegex(ValueError,'45s'):
-            main.request(main.TRADE+'data/leagues')
+        with patch('main._read_disk_cache', return_value=None), patch('main._save_rate_state'):
+            with self.assertRaisesRegex(ValueError,'45s'):
+                main.request(main.TRADE+'data/leagues')
         self.assertIn('Trade',main.wait_until)
         self.assertNotIn('poe.ninja',main.wait_until)
         run.assert_not_called()
+
+    def test_ggg_rate_limit_headers(self):
+        main.rate_windows.clear()
+        main.wait_until.clear()
+        with patch('main._save_rate_state'):
+            main.update_ggg_limits('Search', {
+                'X-Rate-Limit-Policy': 'trade-search-request-limit',
+                'X-Rate-Limit-Ip': '5:10:60,15:60:120',
+                'X-Rate-Limit-Ip-State': '5:10:0,6:60:0',
+            })
+        self.assertIn('Trade', main.wait_until)
+        self.assertGreater(main.wait_until['Trade'], main.time.monotonic() + 5)
+        main.rate_windows.clear()
+        main.wait_until.clear()
 
     @patch('main.urlopen')
     def test_non_json(self,open_url):
         response=open_url.return_value.__enter__.return_value
         response.status=200
+        response.headers={}
         response.read.return_value=b'<html>Wi-Fi</html>'
-        with self.assertRaisesRegex(ValueError,'Leagues .*Expected JSON'):
-            main.request(main.TRADE+'data/leagues')
+        with patch('main._read_disk_cache', return_value=None):
+            with self.assertRaisesRegex(ValueError,'Leagues .*Expected JSON'):
+                main.request(main.TRADE+'data/leagues')
 
 @patch('main.leagues',return_value=['Standard'])
 class AutoTests(unittest.TestCase):
@@ -116,20 +134,22 @@ class AutoTests(unittest.TestCase):
     def test_second_after_unpriced(self,req,_):
         req.side_effect=[self.hit,{'result':[None,{'listing':{}}]},self.hit,self.offer]
         r=main.price(self.item,'Standard',[],auto=True)
-        self.assertEqual(r['bounds'],{'fire':24,'life':54})
+        self.assertEqual(r['bounds'],{'life':54})
         self.assertEqual(r['attempts'],2)
 
     @patch('main.request')
     def test_single_priority(self,req,_):
-        req.side_effect=[self.empty,self.empty,self.hit,self.offer]
+        req.side_effect=[self.empty,self.hit,self.offer]
         r=main.price(self.item,'Standard',[],auto=True)
         self.assertEqual(r['bounds'],{'life':54})
-        self.assertEqual(r['attempts'],3)
+        self.assertEqual(r['attempts'],2)
 
     @patch('main.request')
     def test_base_fallback(self,req,_):
-        req.side_effect=[self.empty]*3+[self.hit,self.offer]
-        r=main.price(self.item,'Standard',[],auto=True)
+        one_mod=dict(name='Grim Knot',base='Gold Ring',rarity='Rare',mods=[
+            dict(label='+90 to maximum Life',id='life',roll=90,min=72)])
+        req.side_effect=[self.empty,self.hit,self.offer]
+        r=main.price(one_mod,'Standard',[],auto=True)
         self.assertEqual(r['match'],'Base only')
         self.assertEqual(r['bounds'],{})
         for call in req.call_args_list[:-1]:
@@ -145,7 +165,7 @@ class AutoTests(unittest.TestCase):
         r=main.price(self.item,'Standard',[],auto=True)
         self.assertNotIn('rows',r)
         self.assertNotIn('fewer filters',r['error'])
-        self.assertEqual(req.call_count,4)
+        self.assertEqual(req.call_count,2)
 
     @patch('main.request')
     def test_unique_stays_unique(self,req,_):
@@ -323,7 +343,7 @@ class OverlayTests(unittest.TestCase):
             ],
         )
         res = main.price(item, 'Standard', [], auto=True)
-        self.assertEqual(set(res['bounds'].keys()), {'ms', 'life', 'fire'})
+        self.assertEqual(set(res['bounds'].keys()), {'ms', 'life'})
         self.assertEqual(res['scope'], 'Any Boots')
         sent_q = req.call_args_list[0].args[1]['query']
         self.assertNotIn('type', sent_q)

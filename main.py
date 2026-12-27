@@ -22,7 +22,7 @@ NINJA = "https://poe.ninja/poe2/api/economy/exchange/current/overview?"
 cache = {}
 wait_until = {}
 lock = asyncio.Lock()
-AGENT = "ExileDeck/0.9.1 (Steam Deck; personal use)"
+AGENT = "ExileDeck/0.9.2 (Steam Deck; personal use)"
 INDEX = 'https://poe.ninja/poe2/api/data/index-state'
 
 
@@ -83,7 +83,7 @@ def curl_fallback(req, label, issue):
         env.pop(key, None)
     args = ['/usr/bin/curl', '-q', '--proto', '=https', '--silent', '--max-time', '12',
             '--connect-timeout', '5','--user-agent',AGENT, '-H','Accept: application/json',
-            '-H','Content-Type: application/json','--write-out','\n%{http_code}']
+            '-H','Content-Type: application/json','-i']
     if req.data is not None:
         args.extend(['--data-binary','@-'])
     try:
@@ -93,54 +93,201 @@ def curl_fallback(req, label, issue):
         raise ValueError(f"{label} · {issue} System fallback unavailable.")
     if proc.returncode:
         raise ValueError(f"{label} · {issue} curl {proc.returncode}.")
-    payload, _, code = proc.stdout.rpartition(b'\n')
-    if not code.isdigit():
+    raw_out = proc.stdout
+    sep = b'\r\n\r\n' if b'\r\n\r\n' in raw_out else b'\n\n'
+    head_bytes, found, payload = raw_out.partition(sep)
+    if not found:
         raise ValueError(f"{label} · No HTTP status.")
-    return int(code), payload, '60'
+    lines = head_bytes.decode('latin-1', errors='replace').splitlines()
+    m = re.match(r'^HTTP/\S+\s+(\d{3})', lines[0] if lines else '')
+    if not m:
+        raise ValueError(f"{label} · No HTTP status.")
+    code = int(m[1])
+    headers = {}
+    for line in lines[1:]:
+        k, s, v = line.partition(':')
+        if s:
+            headers[k.strip().lower()] = v.strip()
+    return code, payload, headers
 
 
-# Anonymous Trade search limits. Cached hits do not consume a request.
+# Persistent rate-limit state so plugin reloads never forget GGG cooldowns.
 search_times = []
+rate_windows = {}  # policy -> {'until': monotonic_ts}
+
+
+def _runtime_dir():
+    base = os.getenv('DECKY_PLUGIN_RUNTIME_DIR') or '/tmp/exiledeck'
+    try:
+        os.makedirs(base, exist_ok=True)
+    except OSError:
+        pass
+    return base
+
+
+def _rate_file():
+    return os.path.join(_runtime_dir(), 'rate_state.json')
+
+
+def _save_rate_state():
+    now_wall = time.time()
+    now_mono = time.monotonic()
+    data = {}
+    for k, ts in wait_until.items():
+        rem = ts - now_mono
+        if rem > 1:
+            data[k] = now_wall + rem
+    try:
+        with open(_rate_file(), 'w', encoding='utf-8') as f:
+            json.dump(data, f)
+    except OSError:
+        pass
+
+
+def _load_rate_state():
+    if wait_until:
+        return
+    try:
+        with open(_rate_file(), 'r', encoding='utf-8') as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return
+    now_wall = time.time()
+    now_mono = time.monotonic()
+    if isinstance(data, dict):
+        for k, wall_ts in data.items():
+            if isinstance(wall_ts, (int, float)) and wall_ts > now_wall:
+                wait_until[k] = now_mono + (wall_ts - now_wall)
+
+
+def update_ggg_limits(label, headers):
+    """Respect GGG's live X-Rate-Limit-Ip and X-Rate-Limit-Ip-State headers to avoid 600s penalties."""
+    if not headers:
+        return
+    norm = {k.lower(): v for k, v in headers.items()}
+    limits_hdr = norm.get('x-rate-limit-ip', '')
+    state_hdr = norm.get('x-rate-limit-ip-state', '')
+    if not limits_hdr or not state_hdr:
+        return
+    now = time.monotonic()
+    policy = norm.get('x-rate-limit-policy') or label
+    max_wait = 0.0
+    for lim_part, st_part in zip(limits_hdr.split(','), state_hdr.split(',')):
+        try:
+            max_hits, period, penalty = [int(x) for x in lim_part.strip().split(':')]
+            cur_hits, st_period, active_pen = [int(x) for x in st_part.strip().split(':')]
+        except ValueError:
+            continue
+        if active_pen > 0:
+            max_wait = max(max_wait, active_pen + 1.0)
+        elif cur_hits >= max_hits:
+            # Bucket is full: wait out the window so we NEVER trigger GGG's 600s penalty!
+            max_wait = max(max_wait, min(period, 60) + 1.0)
+        elif max_hits >= 4 and cur_hits >= max_hits - 1:
+            # 1 hit left before penalty: add a small safety buffer.
+            max_wait = max(max_wait, min(period / max(1, max_hits), 3.0))
+    if max_wait > 0:
+        prev = rate_windows.get(policy, 0.0)
+        rate_windows[policy] = max(prev, now + max_wait)
+        if max_wait >= 5:
+            wait_until['Trade'] = max(wait_until.get('Trade', 0.0), now + max_wait)
+            _save_rate_state()
+
+
+def _disk_cache_path(label, url):
+    if label not in ('Leagues', 'Modifiers', 'Gem catalogue', 'Icons'):
+        return None
+    safe = re.sub(r'[^a-z0-9_-]', '_', label.lower())
+    folder = os.path.join(_runtime_dir(), 'cache')
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except OSError:
+        return None
+    return os.path.join(folder, f'{safe}.json')
+
+
+def _read_disk_cache(label, url, ttl):
+    path = _disk_cache_path(label, url)
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        if time.time() - os.path.getmtime(path) > ttl:
+            return None
+        with open(path, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _write_disk_cache(label, url, data):
+    path = _disk_cache_path(label, url)
+    if not path:
+        return
+    try:
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(data, f)
+    except OSError:
+        pass
 
 
 def pace_search():
     now = time.monotonic()
     search_times[:] = [t for t in search_times if now-t < 21601]
-    delay = max([0] + [search_times[-n]+window+.15-now for n,window in
-                       ((5,10),(15,60),(30,300),(600,21600)) if len(search_times)>=n])
-    if delay>2:
-        raise ValueError(f"Trade · Search cooldown. Retry in {int(delay)+1}s.")
+    # Stay safely under GGG's anonymous Search buckets (5/10s, 12/60s, 25/300s).
+    delay = max([0] + [search_times[-n]+window+.25-now for n,window in
+                       ((4,10),(12,60),(25,300),(500,21600)) if len(search_times)>=n])
+    if delay>2.5:
+        raise ValueError(f"Trade · Rate-limit guard active. Retry in {int(delay)+1}s.")
     if delay>0:
         time.sleep(delay)
     search_times.append(time.monotonic())
 
 
 def request(url, body=None, ttl=300):
+    _load_rate_state()
     label = stage_for(url)
     host = 'poe.ninja' if url.startswith('https://poe.ninja/') else 'Trade'
     key = (url, json.dumps(body))
     now = time.monotonic()
     if key in cache and cache[key][0] > now:
         return cache[key][1]
+    if body is None and ttl >= 3600:
+        disk_hit = _read_disk_cache(label, url, ttl)
+        if disk_hit is not None:
+            cache[key] = (now + ttl, disk_hit)
+            return disk_hit
     remaining = wait_until.get(host, 0) - now
     if remaining > 0:
         raise ValueError(f"{host} · Rate limit. Retry in {int(remaining)+1}s.")
+    if host == 'Trade':
+        pol_wait = max((ts - now for ts in rate_windows.values()), default=0.0)
+        if pol_wait > 2.5:
+            raise ValueError(f"Trade · Cooling down to avoid 600s limit. Retry in {int(pol_wait)+1}s.")
+        if pol_wait > 0:
+            time.sleep(pol_wait)
     if label=="Search":
         pace_search()
     req = Request(url, data=json.dumps(body).encode() if body else None,
                   headers={"User-Agent": AGENT, "Content-Type": "application/json",
                            "Accept": "application/json"})
+    headers = {}
     try:
         with urlopen(req, timeout=10, context=tls_context()) as response:
-            code, payload, retry = response.status, response.read(), '60'
+            code, payload = response.status, response.read()
+            headers = dict(response.headers.items()) if getattr(response, 'headers', None) else {}
     except HTTPError as e:
-        code, payload, retry = e.code, b'', e.headers.get('Retry-After','60')
+        code, payload = e.code, b''
+        headers = dict(e.headers.items()) if getattr(e, 'headers', None) else {}
         e.close()
     except (URLError, OSError, HTTPException) as e:
-        code, payload, retry = curl_fallback(req, label, network_error(e))
+        code, payload, headers = curl_fallback(req, label, network_error(e))
+    if host == 'Trade':
+        update_ggg_limits(label, headers)
     if code == 429:
-        delay = max(1,int(retry)) if retry.isdigit() else 60
+        retry = next((v for k, v in headers.items() if k.lower() == 'retry-after'), '60')
+        delay = max(1,int(retry)) if str(retry).isdigit() else 60
         wait_until[host] = time.monotonic() + delay
+        _save_rate_state()
         raise ValueError(f"{label} · HTTP 429. Retry in {delay}s.")
     if code != 200:
         hint = {403:'Access denied by service.',401:'Authentication required.',
@@ -159,6 +306,8 @@ def request(url, body=None, ttl=300):
     if len(cache) >= 80:
         cache.pop(next(iter(cache)))
     cache[key] = (time.monotonic() + ttl, data)
+    if body is None and ttl >= 3600:
+        _write_disk_cache(label, url, data)
     return data
 
 
@@ -1213,21 +1362,16 @@ def plans(item, selected, auto):
     if auto:
         if is_rare_or_magic:
             ranked = sorted(item['mods'], key=mod_rank)
-            mods = ranked[:3]
+            mods = ranked[:2]
         else:
             mods = []
         candidates = []
         if is_rare_or_magic and mods:
-            if len(mods) >= 3:
-                candidates.append((mods, 80, 'available'))
-                candidates.append((mods[:2], 80, 'available'))
-                candidates.append((mods[:1], 60, 'available'))
+            candidates.append((mods, 80, 'available'))
+            if len(mods) > 1:
+                candidates.append(([min(mods, key=mod_rank)], 60, 'available'))
             else:
-                candidates.append((mods, 80, 'available'))
-                candidates.append((mods, 60, 'available'))
-                if len(mods) > 1:
-                    candidates.append(([min(mods, key=mod_rank)], 60, 'available'))
-            candidates.append(([], 0, 'available'))
+                candidates.append(([], 0, 'available'))
         else:
             candidates.append((mods, 80, 'available'))
             candidates.append((mods, 80, 'any'))
@@ -1345,7 +1489,7 @@ def trade_rows(item, league, status, bounds, opts=None):
         q['filters'] = gem_filters(item)
     if item['rarity'] == 'Unique':
         q['name'] = item['name']
-    result = request(TRADE + 'search/poe2/' + quote(league, safe=''), dict(query=q, sort={'price': 'asc'}), 60)
+    result = request(TRADE + 'search/poe2/' + quote(league, safe=''), dict(query=q, sort={'price': 'asc'}), 180)
     ids = result['result'][:10]
     summary = dict(total=match_total(result), sample=0, quotes=[], rows=[], listings=[])
     if not ids:
@@ -1353,7 +1497,7 @@ def trade_rows(item, league, status, bounds, opts=None):
     url = TRADE + 'fetch/' + ','.join(ids) + '?' + urlencode({'query': result['id'], 'realm': 'poe2'})
     groups = defaultdict(list)
     listings = []
-    for entry in request(url, ttl=60)['result']:
+    for entry in request(url, ttl=180)['result']:
         if not isinstance(entry, dict) or not isinstance(entry.get('listing'), dict):
             continue
         p = entry['listing'].get('price')
