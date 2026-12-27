@@ -374,23 +374,28 @@ function PriceOverlayModal({
   const chipStyle=(active:boolean)=>({
     width:"auto",
     flex:"0 0 auto",
-    padding:"4px 10px",
+    padding:"3px 8px",
     minWidth:0,
-    fontSize:12,
-    lineHeight:"16px",
+    fontSize:11,
+    lineHeight:"15px",
     borderRadius:4,
     background:active?"#1f4b57":"#162530",
     color:active?"#8ef0da":"#c4d6e0",
     border:active?"1px solid #64d5bd":"1px solid #2b4250",
   });
 
-  const corruptLabel=corrupted==="any"?"Corrupt: Any":corrupted==="false"?"Uncorrupted":"Corrupted";
+  const corruptLabel=corrupted==="any"?"Corrupt: Any":corrupted==="false"?"Clean":"Corrupted";
   const scopePreview=matchBase||!item.category ? item.base : "Any "+(item.category_label||item.base);
 
   return <ModalRoot closeModal={closeModal} onCancel={closeModal} bAllowFullSize>
     <style>{`
       .exiledeck-btn {
         transition: box-shadow 0.08s ease, border-color 0.08s ease, background 0.08s ease !important;
+      }
+      .exiledeck-chip {
+        width: auto !important;
+        min-width: 0 !important;
+        flex: 0 0 auto !important;
       }
       .exiledeck-btn.gpfocus,
       .exiledeck-btn:focus,
@@ -408,7 +413,7 @@ function PriceOverlayModal({
     <Focusable flow-children="column" style={{
       background:"#0c1720",
       color:"#edf5fa",
-      padding:"10px 14px",
+      padding:"8px 12px",
       borderRadius:8,
       borderLeft:"4px solid #64d5bd",
       width:"86vw",
@@ -416,54 +421,50 @@ function PriceOverlayModal({
       minWidth:0,
       boxSizing:"border-box",
     }}>
-      {/* Header */}
-      <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",gap:10,marginBottom:6}}>
-        <div style={{minWidth:0}}>
-          <div style={{fontSize:11,letterSpacing:1,color:"#78decc",fontWeight:600}}>
-            POE 2 · {item.rarity.toUpperCase()}
+      {/* Compact Header */}
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,marginBottom:4}}>
+        <div style={{display:"flex",alignItems:"baseline",gap:8,minWidth:0,flexWrap:"wrap"}}>
+          <span style={{fontSize:16,fontWeight:700,color:"#fff"}}>{item.name}</span>
+          <span style={{fontSize:11,color:"#78decc",fontWeight:600}}>
+            {item.rarity.toUpperCase()}
             {item.name!==item.base ? ` · ${item.base}` : ""}
-            {item.ilvl ? ` · ILVL ${item.ilvl}` : ""}
-            {item.corrupted ? " · CORRUPTED" : ""}
-          </div>
-          <div style={{fontSize:18,fontWeight:700,marginTop:1}}>{item.name}</div>
+            {item.ilvl ? ` · iLvl ${item.ilvl}` : ""}
+            {item.corrupted ? " · CORRUPT" : ""}
+          </span>
         </div>
-        <div style={{textAlign:"right",fontSize:11.5,color:"#9bb4c4",flexShrink:0}}>
-          <div>{league}</div>
-          <div style={{fontSize:10.5,color:"#64d5bd"}}>A: toggle · ←/→: columns · B: close</div>
-        </div>
+        <div style={{fontSize:11,color:"#9bb4c4",flexShrink:0}}>{league}</div>
       </div>
 
-      {/* Primary Action Bar */}
-      <Focusable flow-children="row" style={{display:"flex",gap:6,marginBottom:6,flexWrap:"wrap",padding:"2px 0"}}>
+      {/* Compact Action Bar */}
+      <Focusable flow-children="row" style={{display:"flex",gap:5,marginBottom:4,flexWrap:"wrap",padding:"1px 0"}}>
         {isGear && <DialogButtonPrimary
-          className="exiledeck-btn"
+          className="exiledeck-btn exiledeck-chip"
           disabled={busy}
           onClick={runManualSearch}
           style={{
-            width:"auto",flex:"0 0 auto",
-            padding:"5px 12px",fontSize:12.5,fontWeight:700,minWidth:0,
+            padding:"3px 10px",fontSize:11.5,lineHeight:"15px",fontWeight:700,
             background:dirty?"#2a7a69":undefined,
           }}
         >
-          {busy ? "Searching…" : `Search (${activeIds.length} mod${activeIds.length===1?"":"s"} · ${scopePreview})`}
+          {busy ? "Searching…" : `Search (${activeIds.length})`}
         </DialogButtonPrimary>}
-        <DialogButton className="exiledeck-btn" disabled={busy} onClick={runAutoSearch} style={chipStyle(false)}>Auto</DialogButton>
+        <DialogButton className="exiledeck-btn exiledeck-chip" disabled={busy} onClick={runAutoSearch} style={chipStyle(false)}>Auto</DialogButton>
         {!!item.mods.length && <DialogButton
-          className="exiledeck-btn"
+          className="exiledeck-btn exiledeck-chip"
           disabled={busy}
           onClick={()=>selectAll(activeIds.length!==item.mods.length)}
           style={chipStyle(false)}
         >
-          {activeIds.length===item.mods.length?"Clear mods":"All mods"}
+          {activeIds.length===item.mods.length?"None":"All"}
         </DialogButton>}
-        <DialogButton className="exiledeck-btn" onClick={snapScreen} style={chipStyle(Boolean(ssNote))}>{ssNote || "📷 SS"}</DialogButton>
-        <DialogButton className="exiledeck-btn" onClick={closeModal} style={chipStyle(false)}>Close (B)</DialogButton>
+        <DialogButton className="exiledeck-btn exiledeck-chip" onClick={snapScreen} style={chipStyle(Boolean(ssNote))}>{ssNote || "📷"}</DialogButton>
+        <DialogButton className="exiledeck-btn exiledeck-chip" onClick={closeModal} style={chipStyle(false)}>✕ B</DialogButton>
       </Focusable>
 
-      {/* Quick Filter Chips */}
-      {isGear && <Focusable flow-children="row" style={{display:"flex",gap:6,marginBottom:10,flexWrap:"wrap",padding:"2px 0"}}>
+      {/* Compact Filter Chips */}
+      {isGear && <Focusable flow-children="row" style={{display:"flex",gap:5,marginBottom:6,flexWrap:"wrap",padding:"1px 0"}}>
         {!!item.mods.length && <DialogButton
-          className="exiledeck-btn"
+          className="exiledeck-btn exiledeck-chip"
           disabled={busy}
           onClick={()=>{
             const idx=PERCENT_STEPS.indexOf(percent);
@@ -471,26 +472,26 @@ function PriceOverlayModal({
           }}
           style={chipStyle(percent>0)}
         >
-          Min Roll: {percent>0?percent+"%":"Any"}
+          Roll {percent>0?percent+"%":"Any"}
         </DialogButton>}
         {item.category && item.rarity!=="Unique" && <DialogButton
-          className="exiledeck-btn"
+          className="exiledeck-btn exiledeck-chip"
           disabled={busy}
           onClick={()=>{setMatchBase(!matchBase);setDirty(true)}}
           style={chipStyle(matchBase)}
         >
-          {matchBase?`Base: ${item.base}`:`Class: Any ${item.category_label||"Item"}`}
+          {scopePreview}
         </DialogButton>}
         {item.ilvl && <DialogButton
-          className="exiledeck-btn"
+          className="exiledeck-btn exiledeck-chip"
           disabled={busy}
           onClick={()=>{setUseIlvl(!useIlvl);setDirty(true)}}
           style={chipStyle(useIlvl)}
         >
-          {useIlvl?`iLvl ≥ ${item.ilvl}`:`iLvl: Any (${item.ilvl})`}
+          {useIlvl?`iLvl ${item.ilvl}+`:"iLvl Any"}
         </DialogButton>}
         <DialogButton
-          className="exiledeck-btn"
+          className="exiledeck-btn exiledeck-chip"
           disabled={busy}
           onClick={()=>{
             const idx=CORRUPTED_STEPS.indexOf(corrupted);
@@ -502,43 +503,43 @@ function PriceOverlayModal({
           {corruptLabel}
         </DialogButton>
         <DialogButton
-          className="exiledeck-btn"
+          className="exiledeck-btn exiledeck-chip"
           disabled={busy}
           onClick={()=>{setIncludeOffline(!includeOffline);setDirty(true)}}
           style={chipStyle(includeOffline)}
         >
-          {includeOffline?"Sellers: All":"Sellers: Online"}
+          {includeOffline?"All Sellers":"Online"}
         </DialogButton>
       </Focusable>}
 
       {/* Two-Column Content */}
-      <Focusable flow-children="row" style={{display:"flex",gap:14,alignItems:"flex-start"}}>
+      <Focusable flow-children="row" style={{display:"flex",gap:10,alignItems:"flex-start"}}>
         {/* Left: Prices, Item Inspector (always visible) & Vertical Selectable Listings */}
         <Focusable flow-children="column" style={{
           flex:"0 0 42%",
           background:"#122431",
           borderRadius:6,
-          padding:"10px 12px",
+          padding:"7px 9px",
           border:"1px solid #243b49",
           boxSizing:"border-box",
-          maxHeight:395,
+          maxHeight:420,
           overflowY:"auto",
         }}>
-          {dirty && <div style={{background:"#3b2f12",color:"#ffd487",padding:"4px 8px",borderRadius:4,fontSize:11,fontWeight:600,marginBottom:8}}>
+          {dirty && <div style={{background:"#3b2f12",color:"#ffd487",padding:"3px 7px",borderRadius:4,fontSize:11,fontWeight:600,marginBottom:5}}>
             Filters changed — press Search
           </div>}
-          {result.sample!==undefined && <div style={{background:"#1b3342",padding:"6px 8px",borderRadius:4,marginBottom:6,fontSize:12}}>
+          {result.sample!==undefined && <div style={{background:"#1b3342",padding:"5px 7px",borderRadius:4,marginBottom:5,fontSize:11.5}}>
             <b>{result.total==null?"Matches unknown":result.total+(result.total==="1"?" match":" matches")}</b>
             {result.scope && <span style={{color:"#b0c7d5"}}> · {result.scope}</span>}
-            <div style={{color:result.sample<3?"#ffd487":"#78decc",fontSize:11}}>
+            <div style={{color:result.sample<3?"#ffd487":"#78decc",fontSize:10.5}}>
               {result.sample} {result.sample===1?"price":"prices"} used
               {result.checkedAt ? " · "+result.checkedAt : ""}
             </div>
           </div>}
-          {result.error && <div style={{color:"#ffd487",fontSize:13,marginBottom:6}}>{result.error}</div>}
-          {result.quotes?.map(q=><div key={q.name} style={{padding:"5px 0",borderBottom:"1px solid #294150",fontSize:17}}>
-            <Amount coin={q} amount={q.amount} size={24}/>
-            {q.count!==undefined && <div style={{fontSize:11,color:"#a8c0cf",marginTop:1}}>
+          {result.error && <div style={{color:"#ffd487",fontSize:12,marginBottom:5}}>{result.error}</div>}
+          {result.quotes?.map(q=><div key={q.name} style={{padding:"4px 0",borderBottom:"1px solid #294150",fontSize:16}}>
+            <Amount coin={q} amount={q.amount} size={22}/>
+            {q.count!==undefined && <div style={{fontSize:10.5,color:"#a8c0cf",marginTop:1}}>
               {q.low===q.high?"Ask "+q.low:"Range "+q.low+"–"+q.high} · {q.count} {q.count===1?"listing":"listings"}
             </div>}
           </div>)}
@@ -546,39 +547,39 @@ function PriceOverlayModal({
             const l=result.listings[inspectIdx];
             const hasDetails=Boolean(l.item_name || l.base || l.props?.length || l.implicits?.length || l.runes?.length || l.fractured?.length || l.explicits?.length);
             return <div style={{
-              marginTop:7,
+              marginTop:6,
               background:"#0a141c",
               border:"1px solid #ffce6b",
               borderRadius:5,
-              padding:"7px 9px",
-              fontSize:11.5,
-              lineHeight:1.38,
+              padding:"6px 8px",
+              fontSize:11,
+              lineHeight:1.35,
             }}>
-              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:6,marginBottom:3}}>
-                <span style={{color:"#ffce6b",fontWeight:700,fontSize:12.5}}>{l.item_name || l.base || "Listed Item"}</span>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:6,marginBottom:2}}>
+                <span style={{color:"#ffce6b",fontWeight:700,fontSize:12}}>{l.item_name || l.base || "Listed Item"}</span>
                 <Amount coin={l} amount={l.amount} size={15} showName={false}/>
               </div>
-              <div style={{fontSize:10.5,color:"#9bb4c4",marginBottom:4}}>
+              <div style={{fontSize:10,color:"#9bb4c4",marginBottom:3}}>
                 {l.base && l.base!==l.item_name ? l.base : ""}
                 {l.ilvl ? `${l.base && l.base!==l.item_name ? " · " : ""}iLvl ${l.ilvl}` : ""}
                 {l.corrupted ? " · CORRUPTED" : ""}
                 {l.age ? ` · ${l.age} ago` : ""}
               </div>
-              {!!l.props?.length && <div style={{fontSize:10.5,color:"#cbdbe6",marginBottom:4,paddingBottom:3,borderBottom:"1px solid #1f3340"}}>
+              {!!l.props?.length && <div style={{fontSize:10,color:"#cbdbe6",marginBottom:3,paddingBottom:3,borderBottom:"1px solid #1f3340"}}>
                 {l.props.join(" · ")}
               </div>}
-              {!hasDetails && <div style={{color:"#8fa9ba",fontSize:11}}>No item modifiers returned for this listing.</div>}
+              {!hasDetails && <div style={{color:"#8fa9ba",fontSize:10.5}}>No item modifiers returned for this listing.</div>}
               {l.implicits?.map((m,idx)=><div key={"imp"+idx} style={{color:"#78decc"}}>[IMP] {m}</div>)}
               {l.runes?.map((m,idx)=><div key={"run"+idx} style={{color:"#ffd487"}}>[RUNE] {m}</div>)}
               {l.fractured?.map((m,idx)=><div key={"fra"+idx} style={{color:"#e8c57b"}}>[FRAC] {m}</div>)}
               {l.explicits?.map((m,idx)=><div key={"exp"+idx} style={{color:"#a8ccf0"}}>{m}</div>)}
             </div>;
           })()}
-          {!!result.listings?.length && <div style={{marginTop:7}}>
-            <div style={{fontSize:10,letterSpacing:.8,color:"#8fa9ba",marginBottom:4}}>
-              LOWEST LISTINGS <span style={{color:"#64d5bd"}}>(A: inspect · →: mods)</span>
+          {!!result.listings?.length && <div style={{marginTop:6}}>
+            <div style={{fontSize:10,letterSpacing:.6,color:"#8fa9ba",marginBottom:3}}>
+              LISTINGS <span style={{color:"#64d5bd"}}>(A: inspect · →: mods)</span>
             </div>
-            <div style={{display:"flex",flexDirection:"column",gap:4,padding:"2px 0"}}>
+            <div style={{display:"flex",flexDirection:"column",gap:3,padding:"1px 0"}}>
               {result.listings.slice(0,10).map((l,i)=>{
                 const selected=inspectIdx===i;
                 const label=l.base || l.item_name || "";
@@ -588,42 +589,42 @@ function PriceOverlayModal({
                   onClick={()=>setInspectIdx(selected?null:i)}
                   style={{
                     display:"flex",alignItems:"center",justifyContent:"space-between",gap:6,
-                    width:"100%",padding:"4px 8px",minWidth:0,borderRadius:4,fontSize:12,lineHeight:"16px",
+                    width:"100%",padding:"3px 7px",minWidth:0,borderRadius:4,fontSize:11.5,lineHeight:"15px",
                     background:selected?"#234d5b":"#1a303e",
                     color:"#edf5fa",
                     border:selected?"1px solid #ffce6b":"1px solid #2b4554",
                   }}
                 >
-                  <span style={{display:"inline-flex",alignItems:"center",gap:5,flexShrink:0}}>
+                  <span style={{display:"inline-flex",alignItems:"center",gap:4,flexShrink:0}}>
                     <span style={{fontWeight:700}}>{l.amount}</span>
-                    <CoinIcon coin={l} size={16}/>
-                    {l.age && <span style={{color:"#9ab4c4",fontSize:11}}>{l.age}</span>}
+                    <CoinIcon coin={l} size={15}/>
+                    {l.age && <span style={{color:"#9ab4c4",fontSize:10.5}}>{l.age}</span>}
                   </span>
-                  <span style={{fontSize:11,color:selected?"#ffce6b":"#9ab4c4",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>
+                  <span style={{fontSize:10.5,color:selected?"#ffce6b":"#9ab4c4",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>
                     {selected ? "▼ Hide" : label}
                   </span>
                 </DialogButton>;
               })}
             </div>
           </div>}
-          {result.match && <div style={{marginTop:7,fontSize:11.5,fontWeight:600,color:/Base only|Offline/.test(result.match)?"#ffd487":"#78decc"}}>
+          {result.match && <div style={{marginTop:6,fontSize:11,fontWeight:600,color:/Base only|Offline/.test(result.match)?"#ffd487":"#78decc"}}>
             {result.automatic?"Auto":"Manual"} · {result.match}{(result.attempts||0)>1?" · Step "+result.attempts:""}
           </div>}
         </Focusable>
 
         {/* Right: Full Interactive Mod Checklist */}
-        <Focusable flow-children="column" style={{flex:1,minWidth:0,maxHeight:360,overflowY:"auto",padding:"4px 6px"}}>
-          <div style={{display:"flex",justifyContent:"space-between",fontSize:12,color:"#78decc",fontWeight:600,marginBottom:6}}>
+        <Focusable flow-children="column" style={{flex:1,minWidth:0,maxHeight:420,overflowY:"auto",padding:"2px 4px"}}>
+          <div style={{display:"flex",justifyContent:"space-between",fontSize:11,color:"#78decc",fontWeight:600,marginBottom:4}}>
             <span>MODIFIERS ({activeIds.length} / {item.mods.length} ON)</span>
-            <span style={{color:"#8fa9ba",fontWeight:400}}>Tick + adjust min roll</span>
+            <span style={{color:"#8fa9ba",fontWeight:400}}>← listings · A toggle</span>
           </div>
-          {!item.mods.length && <div style={{fontSize:13,color:"#9bb4c4",padding:"8px 0"}}>
+          {!item.mods.length && <div style={{fontSize:12,color:"#9bb4c4",padding:"6px 0"}}>
             {item.rarity==="Gem" ? (result.details?.join(" · ") || "Exact gem search") : "No filterable modifiers parsed on this item."}
           </div>}
           {item.mods.map((m,i)=>{
             const isOn=Object.prototype.hasOwnProperty.call(selectedMods,m.id);
             const curMin=selectedMods[m.id];
-            return <Focusable key={m.id || i} flow-children="row" style={{display:"flex",alignItems:"center",gap:5,marginBottom:5}}>
+            return <Focusable key={m.id || i} flow-children="row" style={{display:"flex",alignItems:"center",gap:4,marginBottom:3}}>
               <DialogButton
                 className="exiledeck-btn"
                 disabled={busy}
@@ -632,39 +633,39 @@ function PriceOverlayModal({
                   flex:1,
                   minWidth:0,
                   textAlign:"left",
-                  padding:"6px 10px",
-                  fontSize:12,
-                  lineHeight:"16px",
+                  padding:"4px 8px",
+                  fontSize:11.5,
+                  lineHeight:"15px",
                   borderRadius:4,
                   background:isOn?"#173945":"#111e27",
                   color:isOn?"#eef8fc":"#7d95a6",
                   border:isOn?"1px solid #59ccb4":"1px solid #223542",
                 }}
               >
-                <span style={{color:isOn?"#64d5bd":"#5a7282",fontWeight:700,marginRight:6}}>{isOn?"☑":"☐"}</span>
+                <span style={{color:isOn?"#64d5bd":"#5a7282",fontWeight:700,marginRight:5}}>{isOn?"☑":"☐"}</span>
                 {modPrefix(m) && <span style={{color:isOn?"#ffd487":"#6d8291",marginRight:4}}>{modPrefix(m)}</span>}
                 <span>{m.label}</span>
               </DialogButton>
               {isOn && m.roll!==null && <>
                 <DialogButton
-                  className="exiledeck-btn"
+                  className="exiledeck-btn exiledeck-chip"
                   disabled={busy}
                   onClick={()=>nudgeMod(m,-1)}
-                  style={{width:30,minWidth:30,padding:"6px 0",fontSize:13,fontWeight:700,background:"#162a36",color:"#c7d9e3",border:"1px solid #2b4554"}}
+                  style={{width:24,padding:"4px 6px",fontSize:12,lineHeight:"15px",fontWeight:700,background:"#162a36",color:"#c7d9e3",border:"1px solid #2b4554"}}
                 >−</DialogButton>
-                <div style={{minWidth:46,textAlign:"center",fontSize:12,fontWeight:700,color:"#78decc"}}>
+                <div style={{minWidth:38,textAlign:"center",fontSize:11,fontWeight:700,color:"#78decc"}}>
                   {curMin!==null && curMin!==undefined ? `≥${curMin}` : "Any"}
                 </div>
                 <DialogButton
-                  className="exiledeck-btn"
+                  className="exiledeck-btn exiledeck-chip"
                   disabled={busy}
                   onClick={()=>nudgeMod(m,1)}
-                  style={{width:30,minWidth:30,padding:"6px 0",fontSize:13,fontWeight:700,background:"#162a36",color:"#c7d9e3",border:"1px solid #2b4554"}}
+                  style={{width:24,padding:"4px 6px",fontSize:12,lineHeight:"15px",fontWeight:700,background:"#162a36",color:"#c7d9e3",border:"1px solid #2b4554"}}
                 >+</DialogButton>
               </>}
             </Focusable>;
           })}
-          {!!item.unmatched?.length && <div style={{marginTop:8,fontSize:11,color:"#8aa3b4",lineHeight:1.4}}>
+          {!!item.unmatched?.length && <div style={{marginTop:6,fontSize:10.5,color:"#8aa3b4",lineHeight:1.35}}>
             <div style={{color:"#ffd487"}}>Unmatched lines:</div>
             {item.unmatched.map((u,i)=><div key={i}>· {u}</div>)}
           </div>}
@@ -1079,7 +1080,7 @@ function Panel(){
       {report.error||report.source}
       {report.rows?.map((line,i)=><div key={i} style={{color:line.endsWith("· OK")?"#78decc":"#ffd487"}}>{line}</div>)}
     </div></Row>}
-    <Row><div style={{fontSize:12,opacity:.8}}>v0.9.6 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
+    <Row><div style={{fontSize:12,opacity:.8}}>v0.9.7 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
   </PanelSection>
 }
 
