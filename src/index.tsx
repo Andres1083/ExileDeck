@@ -692,7 +692,7 @@ async function triggered(raw:string,message:string){
     const res=await autoPrice(raw,league);
     if(res.quotes?.length || res.sample!==undefined){
       lastQuote={raw,league,result:res};
-      if(isInteractiveEnabled() && data.item.rarity!=="Currency"){
+      if(data.item.rarity!=="Currency"){
         openPriceOverlay(data.item,raw,league,res);
       }else{
         await showQuote(data.item,res,league);
@@ -831,9 +831,7 @@ const CORRUPTED_OPTIONS:[string,"any"|"true"|"false"][]=[
 
 function Panel(){
   const [lookup,setLookup]=useState(false);
-  const [interactive,setInteractive]=useState<boolean>(isInteractiveEnabled);
   const [hotkey,setHotkey]=useState<string>(getHotkey);
-  const [runeHotkey,setRuneHotkey]=useState<string>(getRuneHotkey);
   const [ssHotkey,setSsHotkey]=useState<string>(getSsHotkey);
   const visible=useQuickAccessVisible();
   const [status,setStatus]=useState<History>();
@@ -946,12 +944,6 @@ function Panel(){
     : "Search";
 
   return <PanelSection>
-    <Row><ToggleField
-      label={`Interactive overlay (${hotkey})`}
-      description="Opens PoE Overlay popup with controller focus to tick mods & adjust rolls. B returns to game."
-      checked={interactive}
-      onChange={v=>{setInteractive(v);localStorage.setItem(interactiveKey,String(v))}}
-    /></Row>
     <Row><DropdownItem
       label="Price-check hotkey"
       layout="below"
@@ -962,18 +954,6 @@ function Panel(){
         setHotkey(hk);
         localStorage.setItem(hotkeyKey,hk);
         void setHotkeyBackend(hk);
-      }}
-    /></Row>
-    <Row><DropdownItem
-      label="Runeshape scan hotkey (no SS)"
-      layout="below"
-      disabled={!!busy}
-      selectedOption={runeHotkey}
-      rgOptions={RUNE_HOTKEY_OPTIONS}
-      onChange={({data:rk})=>{
-        setRuneHotkey(rk);
-        localStorage.setItem(runeHotkeyKey,rk);
-        void setRuneHotkeyBackend(rk);
       }}
     /></Row>
     <Row><DropdownItem
@@ -988,7 +968,6 @@ function Panel(){
         void setSsHotkeyBackend(sk);
       }}
     /></Row>
-    <Row><ToggleField label="Runeshape Steam+R1 fallback" description="Optional fallback: watches new Steam screenshots if direct capture is unavailable." checked={!!status?.enabled} onChange={v=>void refresh(v)}/></Row>
     {status?.last && <Row><div style={{fontSize:13,lineHeight:1.6}}>
       <div>{status.last}</div>
       {status.history.map((r,i)=><div key={i} style={{color:r.best?"#ffd487":"#78decc"}}>{r.stack}× {r.name} · {r.coin?<Amount coin={r.coin} amount={r.price.split(" ")[0]} size={18}/>:r.price}</div>)}
@@ -1008,7 +987,7 @@ function Panel(){
       {item && <div style={{fontSize:18,fontWeight:600}}>{item.name}</div>}
       {item && item.name!==item.base && <div style={{fontSize:13,color:"#b0c7d5"}}>{item.base}</div>}
       {busy?<div style={{color:"#ffd487",marginTop:6}}>{busy}</div>:<QuoteView result={result} item={item} dirty={dirty}/>}
-      {!item && !busy && <div>Select gear, a gem or currency and press {hotkey}. For Runeshape press {runeHotkey==="Off"?"Steam + R1":runeHotkey}.</div>}
+      {!item && !busy && <div>Select gear, a gem or currency and press {hotkey}.</div>}
     </div></Row>
     {item && data.raw && league && item.rarity!=="Currency" && <Row><ButtonItem layout="below" disabled={!!busy} onClick={()=>openPriceOverlay(item,data.raw!,league,result)}>
       Open full PoE Overlay
@@ -1089,7 +1068,7 @@ function Panel(){
       {report.error||report.source}
       {report.rows?.map((line,i)=><div key={i} style={{color:line.endsWith("· OK")?"#78decc":"#ffd487"}}>{line}</div>)}
     </div></Row>}
-    <Row><div style={{fontSize:12,opacity:.8}}>v0.9.2 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
+    <Row><div style={{fontSize:12,opacity:.8}}>v0.9.3 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
   </PanelSection>
 }
 
