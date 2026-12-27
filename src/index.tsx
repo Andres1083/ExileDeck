@@ -28,10 +28,12 @@ type Reply={checkedAt?:string,quotes?:Quote[],listings?:Listing[],total?:string|
 
 const query=callable<[string,string,string,string[]|SearchPayload],Reply>("query");
 const setHotkeyBackend=callable<[string],string>("set_hotkey");
+const setRuneHotkeyBackend=callable<[string],string>("set_rune_hotkey");
 const key="ExileDeck.league";
 const modeKey="ExileDeck.runeshape";
 const interactiveKey="ExileDeck.interactive";
 const hotkeyKey="ExileDeck.hotkey";
+const runeHotkeyKey="ExileDeck.runeHotkey";
 type History={enabled:boolean,last:string,history:{name:string,stack:number,price:string,coin?:Coin,best:boolean}[]};
 const showQuote=callable<[Gear,Reply,string],void>("show_quote");
 const hideOverlay=callable<[],void>("hide_overlay");
@@ -50,6 +52,15 @@ const HOTKEY_OPTIONS=[
   {label:"F8 (Legacy)",data:"F8"},
 ];
 
+const RUNE_HOTKEY_OPTIONS=[
+  {label:"F10 (Recommended)",data:"F10"},
+  {label:"F11",data:"F11"},
+  {label:"F7",data:"F7"},
+  {label:"F6",data:"F6"},
+  {label:"F8",data:"F8"},
+  {label:"Off",data:"Off"},
+];
+
 let activeFrame=0;
 let activeModal:{Close:()=>void}|null=null;
 
@@ -60,6 +71,11 @@ function getStored(newKey:string,oldKey:string){
 function getHotkey(){
   const saved=localStorage.getItem(hotkeyKey)||"F9";
   return HOTKEY_OPTIONS.some(o=>o.data===saved)?saved:"F9";
+}
+
+function getRuneHotkey(){
+  const saved=localStorage.getItem(runeHotkeyKey)||"F10";
+  return RUNE_HOTKEY_OPTIONS.some(o=>o.data===saved)?saved:"F10";
 }
 
 function isInteractiveEnabled(){
@@ -724,6 +740,7 @@ function Panel(){
   const [lookup,setLookup]=useState(false);
   const [interactive,setInteractive]=useState<boolean>(isInteractiveEnabled);
   const [hotkey,setHotkey]=useState<string>(getHotkey);
+  const [runeHotkey,setRuneHotkey]=useState<string>(getRuneHotkey);
   const visible=useQuickAccessVisible();
   const [status,setStatus]=useState<History>();
   async function refresh(enabled:boolean|null){
@@ -853,7 +870,19 @@ function Panel(){
         void setHotkeyBackend(hk);
       }}
     /></Row>
-    <Row><ToggleField label="Runeshape scan" description="Steam + R1 · Reads new PoE 2 screenshots locally. Prices stay on screen for 15 seconds." checked={!!status?.enabled} onChange={v=>void refresh(v)}/></Row>
+    <Row><DropdownItem
+      label="Runeshape scan hotkey (no SS)"
+      layout="below"
+      disabled={!!busy}
+      selectedOption={runeHotkey}
+      rgOptions={RUNE_HOTKEY_OPTIONS}
+      onChange={({data:rk})=>{
+        setRuneHotkey(rk);
+        localStorage.setItem(runeHotkeyKey,rk);
+        void setRuneHotkeyBackend(rk);
+      }}
+    /></Row>
+    <Row><ToggleField label="Runeshape Steam+R1 fallback" description="Optional fallback: watches new Steam screenshots if direct capture is unavailable." checked={!!status?.enabled} onChange={v=>void refresh(v)}/></Row>
     {status?.last && <Row><div style={{fontSize:13,lineHeight:1.6}}>
       <div>{status.last}</div>
       {status.history.map((r,i)=><div key={i} style={{color:r.best?"#ffd487":"#78decc"}}>{r.stack}× {r.name} · {r.coin?<Amount coin={r.coin} amount={r.price.split(" ")[0]} size={18}/>:r.price}</div>)}
@@ -873,7 +902,7 @@ function Panel(){
       {item && <div style={{fontSize:18,fontWeight:600}}>{item.name}</div>}
       {item && item.name!==item.base && <div style={{fontSize:13,color:"#b0c7d5"}}>{item.base}</div>}
       {busy?<div style={{color:"#ffd487",marginTop:6}}>{busy}</div>:<QuoteView result={result} item={item} dirty={dirty}/>}
-      {!item && !busy && <div>Select gear, a gem or currency and press {hotkey}. For Runeshape use Steam + R1.</div>}
+      {!item && !busy && <div>Select gear, a gem or currency and press {hotkey}. For Runeshape press {runeHotkey==="Off"?"Steam + R1":runeHotkey}.</div>}
     </div></Row>
     {item && data.raw && league && item.rarity!=="Currency" && <Row><ButtonItem layout="below" disabled={!!busy} onClick={()=>openPriceOverlay(item,data.raw!,league,result)}>
       Open full PoE Overlay
@@ -948,7 +977,7 @@ function Panel(){
       {report.error||report.source}
       {report.rows?.map((line,i)=><div key={i} style={{color:line.endsWith("· OK")?"#78decc":"#ffd487"}}>{line}</div>)}
     </div></Row>}
-    <Row><div style={{fontSize:12,opacity:.8}}>v0.7.2 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
+    <Row><div style={{fontSize:12,opacity:.8}}>v0.8.0 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
   </PanelSection>
 }
 
@@ -957,6 +986,7 @@ export default definePlugin(()=>{
   const frame=addEventListener("screenshot",screenshot);
   void settings(getStored(modeKey,"DeckQuote.runeshape")==="true");
   void setHotkeyBackend(getHotkey());
+  void setRuneHotkeyBackend(getRuneHotkey());
   return {
     onDismount:()=>{
       removeEventListener("scan",handler);removeEventListener("screenshot",frame);

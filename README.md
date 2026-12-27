@@ -58,10 +58,11 @@
 ### Gem Lookup
 - Enable **Gem lookup** in ExileDeck to search any cut or uncut gem by name, level, quality, support sockets, and corruption without owning the gem.
 
-### Expedition · Runeshape Combinations (`Steam + R1`)
-- Enable **Runeshape scan** in ExileDeck.
-- With the left-hand reward list visible, press **Steam + R1** (or a rear button mapped to Steam's **Take Screenshot**).
-- ExileDeck reads the new English PoE 2 screenshot locally in memory using bundled Tesseract OCR and draws 15-second per-stack totals over Gamescope (**gold** = highest priced row, **N/A** = unlisted/unreadable).
+### Expedition · Runeshape Combinations (`F10`, no Steam screenshots!)
+- Map a second rear button (e.g. `R4`) to **`F10`** (configurable in ExileDeck).
+- With the left-hand Runeshape reward list visible, press **`F10`**.
+- ExileDeck captures a single frame directly in memory via Gamescope PipeWire (with X11 fallback)—**zero Steam screenshots saved**—runs bundled local Tesseract OCR, and draws 15-second per-stack totals right next to each reward (**gold** = highest priced row, **N/A** = unlisted/unreadable).
+- An optional **Steam + R1 fallback** toggle is also available in ExileDeck if direct capture is unavailable on your setup.
 
 ---
 

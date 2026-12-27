@@ -22,7 +22,7 @@ NINJA = "https://poe.ninja/poe2/api/economy/exchange/current/overview?"
 cache = {}
 wait_until = {}
 lock = asyncio.Lock()
-AGENT = "ExileDeck/0.7.2 (Steam Deck; personal use)"
+AGENT = "ExileDeck/0.8.0 (Steam Deck; personal use)"
 INDEX = 'https://poe.ninja/poe2/api/data/index-state'
 
 
@@ -263,10 +263,183 @@ HOTKEYS = {
     'F8': 0xffc5,
 }
 active_hotkey = 'F9'
+active_rune_hotkey = 'F10'
+
+
+def _clean_env():
+    env = os.environ.copy()
+    for k in ('LD_LIBRARY_PATH', 'LD_PRELOAD', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CURL_CA_BUNDLE'):
+        env.pop(k, None)
+    if not env.get('XDG_RUNTIME_DIR') and os.path.isdir('/run/user/1000'):
+        env['XDG_RUNTIME_DIR'] = '/run/user/1000'
+    return env
+
+
+def find_gamescope_node(env):
+    try:
+        proc = subprocess.run(['/usr/bin/pw-dump'], capture_output=True, timeout=2, env=env)
+        if proc.returncode != 0 or not proc.stdout:
+            return None
+        objs = json.loads(proc.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    fallback = None
+    for obj in objs:
+        if not isinstance(obj, dict) or obj.get('type') != 'PipeWire:Interface:Node':
+            continue
+        props = (obj.get('info') or {}).get('props') or {}
+        name = str(props.get('node.name') or '').lower()
+        mclass = str(props.get('media.class') or '')
+        if 'gamescope' in name and 'Video' in mclass:
+            return str(obj.get('id'))
+        if 'gamescope' in name and fallback is None:
+            fallback = str(obj.get('id'))
+    return fallback
+
+
+def capture_pipewire():
+    """Capture one JPEG frame directly from Gamescope's PipeWire stream without saving a Steam screenshot."""
+    env = _clean_env()
+    gst = '/usr/bin/gst-launch-1.0'
+    if not os.path.isfile(gst):
+        return b''
+    out_dir = os.path.join(os.getenv('DECKY_PLUGIN_RUNTIME_DIR') or '/tmp/exiledeck', 'cap')
+    try:
+        os.makedirs(out_dir, exist_ok=True)
+    except OSError:
+        return b''
+    out_path = os.path.join(out_dir, f'rune_{os.getpid()}.jpg')
+    node_id = find_gamescope_node(env)
+    src = ['pipewiresrc', f'path={node_id}', 'num-buffers=1'] if node_id else ['pipewiresrc', 'num-buffers=1']
+    args = [gst, '-q', *src, '!', 'videoconvert', '!', 'jpegenc', 'quality=92', '!', 'filesink', f'location={out_path}']
+    try:
+        proc = subprocess.run(args, capture_output=True, timeout=4, env=env)
+        if proc.returncode == 0 and os.path.isfile(out_path) and 0 < os.path.getsize(out_path) < 12 * 1024 * 1024:
+            with open(out_path, 'rb') as f:
+                data = f.read()
+            if data.startswith(b'\xff\xd8'):
+                return data
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    finally:
+        try:
+            if os.path.exists(out_path):
+                os.unlink(out_path)
+        except OSError:
+            pass
+    return b''
+
+
+def capture_x11(display_name):
+    """Fallback single-frame capture from the focused PoE 2 XWayland window as an in-memory BMP."""
+    import ctypes as c
+    import struct
+    try:
+        x = c.CDLL('libX11.so.6')
+    except OSError:
+        return b''
+    P, U, I = c.c_void_p, c.c_ulong, c.c_int
+
+    def bind(fn, res, *args):
+        f = getattr(x, fn)
+        f.restype, f.argtypes = res, args
+        return f
+
+    class WinAttr(c.Structure):
+        _fields_ = [
+            ('x', I), ('y', I), ('width', I), ('height', I), ('border_width', I), ('depth', I),
+            ('visual', P), ('root', U), ('cls', I), ('bit_gravity', I), ('win_gravity', I),
+            ('backing_store', I), ('backing_planes', U), ('backing_pixel', U), ('save_under', I),
+            ('colormap', U), ('map_installed', I), ('map_state', I), ('all_event_masks', c.c_long),
+            ('your_event_mask', c.c_long), ('do_not_propagate_mask', c.c_long), ('override_redirect', I),
+            ('screen', P),
+        ]
+
+    class XImage(c.Structure):
+        _fields_ = [
+            ('width', I), ('height', I), ('xoffset', I), ('format', I), ('data', c.c_char_p),
+            ('byte_order', I), ('bitmap_unit', I), ('bitmap_bit_order', I), ('bitmap_pad', I),
+            ('depth', I), ('bytes_per_line', I), ('bits_per_pixel', I),
+            ('red_mask', U), ('green_mask', U), ('blue_mask', U),
+        ]
+
+    d = bind('XOpenDisplay', P, c.c_char_p)((display_name or ':0').encode())
+    if not d:
+        return b''
+    img_ptr = None
+    try:
+        w, mode = U(), I()
+        bind('XGetInputFocus', I, P, P, P)(d, c.byref(w), c.byref(mode))
+        target = w.value if w.value > 1 else bind('XDefaultRootWindow', U, P)(d)
+        attr = WinAttr()
+        if not bind('XGetWindowAttributes', I, P, U, P)(d, target, c.byref(attr)):
+            return b''
+        width, height = attr.width, attr.height
+        if width < 320 or height < 200 or width > 4096 or height > 2160:
+            return b''
+        img_ptr = bind('XGetImage', c.POINTER(XImage), P, U, I, I, U, U, U, I)(
+            d, target, 0, 0, width, height, 0xFFFFFFFF, 2
+        )
+        if not img_ptr:
+            return b''
+        img = img_ptr.contents
+        bpp = img.bits_per_pixel // 8
+        if bpp < 3 or not img.data:
+            return b''
+        raw = c.string_at(img.data, img.bytes_per_line * height)
+        # Reject all-black frames (Vulkan direct scanout without X11 backing pixmap).
+        step = max(bpp, len(raw) // 256)
+        if not any(raw[i] for i in range(0, len(raw), step)):
+            return b''
+        row_bytes = width * 3
+        pad = (4 - (row_bytes % 4)) % 4
+        stride = row_bytes + pad
+        pixel_size = stride * height
+        header = struct.pack('<2sIHHI', b'BM', 54 + pixel_size, 0, 0, 54)
+        dib = struct.pack('<IIIHHIIIIII', 40, width, -height, 1, 24, 0, pixel_size, 2835, 2835, 0, 0)
+        out = bytearray(header)
+        out.extend(dib)
+        pad_bytes = b'\x00' * pad
+        for y in range(height):
+            off = y * img.bytes_per_line
+            if bpp == 4:
+                row = raw[off:off + width * 4]
+                line = bytearray(row_bytes)
+                line[0::3] = row[0::4]
+                line[1::3] = row[1::4]
+                line[2::3] = row[2::4]
+                out.extend(line)
+            else:
+                out.extend(raw[off:off + row_bytes])
+            if pad:
+                out.extend(pad_bytes)
+        return bytes(out)
+    except Exception:
+        return b''
+    finally:
+        if img_ptr:
+            try:
+                bind('XDestroyImage', I, P)(img_ptr)
+            except Exception:
+                pass
+        bind('XCloseDisplay', I, P)(d)
+
+
+def capture_frame(display_name=None):
+    data = capture_pipewire()
+    if data:
+        return data
+    for disp in dict.fromkeys([display_name, os.getenv('DISPLAY', ':0'), ':1', ':0']):
+        if not disp:
+            continue
+        data = capture_x11(disp)
+        if data:
+            return data
+    return b''
 
 
 class Hotkey:
-    """Observe configured hotkey (default F9) on one XWayland display. Only send the chord to focused PoE2."""
+    """Observe configured item (F9) and Runeshape (F10) hotkeys on one XWayland display."""
     def __init__(self, name):
         import ctypes as c
         self.name = name
@@ -286,8 +459,11 @@ class Hotkey:
         if not self.d:
             raise OSError("No X display")
         self.bound_name=''
+        self.bound_rune=''
         self.keys=[0,0,0,0]
+        self.rune_key=0
         self.down=False
+        self.rune_down=False
         self.sync_key()
 
     def sync_key(self):
@@ -296,6 +472,11 @@ class Hotkey:
             self.keys=[self.x.XKeysymToKeycode(self.d,k) for k in (sym,0xffe3,0xffe9,0x63)]
             self.bound_name=active_hotkey
             self.down=False
+        if self.bound_rune!=active_rune_hotkey:
+            sym=HOTKEYS.get(active_rune_hotkey)
+            self.rune_key=self.x.XKeysymToKeycode(self.d,sym) if sym else 0
+            self.bound_rune=active_rune_hotkey
+            self.rune_down=False
 
     def focused(self):
         c=self.c
@@ -308,16 +489,23 @@ class Hotkey:
         finally:
             self.x.XFree(title)
 
-    def pressed(self):
+    def poll(self):
         self.sync_key()
         buf=(self.c.c_ubyte*32)()
         self.x.XQueryKeymap(self.d,buf)
         def held(k):
-            return bool(buf[k//8] & (1<<(k%8)))
+            return bool(k and (buf[k//8] & (1<<(k%8))))
         down=held(self.keys[0])
         edge=down and not self.down
         self.down=down
-        return edge and all(self.keys) and not any(map(held,self.keys[1:])) and self.focused()
+        rdown=held(self.rune_key)
+        redge=rdown and not self.rune_down
+        self.rune_down=rdown
+        if edge and all(self.keys) and not any(map(held,self.keys[1:])) and self.focused():
+            return 'item'
+        if redge and self.rune_key and self.rune_key!=self.keys[0] and not any(map(held,self.keys[1:])) and self.focused():
+            return 'rune'
+        return None
 
     def scan(self):
         # Wait for an ownership event, without sampling clipboard contents.
@@ -375,7 +563,7 @@ class Hotkey:
         self.x.XCloseDisplay(self.d)
 
 
-async def watch():
+async def watch(plugin):
     import decky
     displays={}
     retry=0
@@ -390,12 +578,16 @@ async def watch():
                         except (OSError,AttributeError):
                             continue
             for screen in displays.values():
-                if screen.pressed():
+                hit=screen.poll()
+                if hit=='item':
                     try:
                         raw=await asyncio.to_thread(screen.scan)
                     except (OSError,AttributeError):
                         raw=""
-                    await decky.emit("scan",raw,"No item copied. Use Steam + R1 for Runeshape.")
+                    await decky.emit("scan",raw,f"No item copied. Press {active_rune_hotkey} for Runeshape.")
+                    break
+                if hit=='rune':
+                    await plugin.scan_runeshape(screen.name)
                     break
             await asyncio.sleep(.035 if displays else 2)
     finally:
@@ -1271,7 +1463,7 @@ class Plugin:
 
     async def chunk(self,serial,offset):
         import base64
-        if self.enabled and serial==self.serial and isinstance(offset,int) and offset>=0:
+        if serial==self.serial and isinstance(offset,int) and offset>=0:
             part=self.frame[offset:offset+262144]
             if offset+len(part)>=len(self.frame):
                 self.frame=b''
@@ -1294,6 +1486,21 @@ class Plugin:
         part=await asyncio.to_thread(read_part)
         return base64.b64encode(part).decode('ascii') if part else ''
 
+    async def scan_runeshape(self,display_name=None):
+        import decky
+        self.hide()
+        self.last='Capturing Runeshape screen…'
+        data=await asyncio.to_thread(capture_frame,display_name)
+        if not data:
+            self.last='Direct capture unavailable. Enable Steam + R1 fallback below.'
+            self.display([],'Runeshape','Direct capture unavailable. Enable Steam + R1 fallback in ExileDeck.',6)
+            return False
+        self.frame=data
+        self.serial+=1
+        self.last='Reading Runeshape rewards…'
+        await decky.emit('screenshot',self.serial,len(self.frame))
+        return True
+
     async def hide_overlay(self):
         self.hide()
 
@@ -1309,19 +1516,19 @@ class Plugin:
         self.display([],str(title)[:50],str(message)[:150])
 
     async def rewards(self,serial,rows,league):
-        if serial!=self.serial or not self.enabled:
+        if serial!=self.serial:
             return
         self.history=[]
         if not rows:
             self.last='No Runeshape rows detected.'
-            self.hide()
+            self.display([],'Runeshape','No Runeshape reward rows detected on screen.',5)
             return
         async with lock:
             info=await asyncio.to_thread(league_info)
             if league not in info['leagues']:
                 league=info['leagues'][0]
             result=await asyncio.to_thread(reward_prices,rows[:20],league)
-        if serial!=self.serial or not self.enabled:
+        if serial!=self.serial:
             return
         self.history=result['entries']
         self.last=league+' · '+(result['warning'] or 'Stack totals · gold = highest priced')
@@ -1333,12 +1540,18 @@ class Plugin:
             active_hotkey=key
         return active_hotkey
 
+    async def set_rune_hotkey(self,key):
+        global active_rune_hotkey
+        if isinstance(key,str) and (key in HOTKEYS or key=='Off'):
+            active_rune_hotkey=key
+        return active_rune_hotkey
+
     async def query(self,action,raw,league,selected):
         async with lock:
             return await asyncio.to_thread(run,action,raw,league,selected)
 
     async def _main(self):
-        self.watcher=asyncio.create_task(watch())
+        self.watcher=asyncio.create_task(watch(self))
         self.monitor=asyncio.create_task(monitor(self))
         self.icons_task=asyncio.create_task(asyncio.to_thread(prefetch_common_icons))
 
