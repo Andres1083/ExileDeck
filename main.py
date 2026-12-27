@@ -22,7 +22,7 @@ NINJA = "https://poe.ninja/poe2/api/economy/exchange/current/overview?"
 cache = {}
 wait_until = {}
 lock = asyncio.Lock()
-AGENT = "ExileDeck/0.9.7 (Steam Deck; personal use)"
+AGENT = "ExileDeck/0.9.8 (Steam Deck; personal use)"
 INDEX = 'https://poe.ninja/poe2/api/data/index-state'
 
 
@@ -591,71 +591,29 @@ def capture_frame(display_name=None):
     return b''
 
 
-def _github_token():
-    from pathlib import Path
-    home = Path(os.getenv('DECKY_USER_HOME') or ('/home/deck' if os.path.isdir('/home/deck') else str(Path.home())))
-    runtime = Path(os.getenv('DECKY_PLUGIN_RUNTIME_DIR') or '/tmp/exiledeck')
-    for p in (runtime / 'gh_token', home / '.exiledeck_gh_token'):
-        try:
-            if p.is_file():
-                tok = p.read_text(encoding='utf-8').strip()
-                if tok:
-                    return tok
-        except OSError:
-            continue
-    return ''
-
-
-def upload_screenshot_github(data, name):
-    """Upload a screenshot to skonuksal/ExileDeck docs/shots/ using a local-only GitHub token."""
-    import base64
-    token = _github_token()
-    if not token:
-        return None
-    url = f'https://api.github.com/repos/skonuksal/ExileDeck/contents/docs/shots/{quote(name)}'
-    body = json.dumps({
-        'message': f'Add screenshot {name}',
-        'content': base64.b64encode(data).decode('ascii'),
-    }).encode('utf-8')
-    req = Request(url, data=body, method='PUT', headers={
-        'User-Agent': AGENT,
-        'Accept': 'application/vnd.github+json',
-        'Authorization': f'Bearer {token}',
-        'Content-Type': 'application/json',
-        'X-GitHub-Api-Version': '2022-11-28',
-    })
+def upload_screenshot_temp(path):
+    """Upload screenshot to 24h temporary Litterbox host (zero token required) and return short URL."""
+    env = _clean_env()
     try:
-        with urlopen(req, timeout=15, context=tls_context()) as resp:
-            if resp.status in (200, 201):
-                return dict(ok=True, url=f'https://github.com/skonuksal/ExileDeck/blob/main/docs/shots/{name}')
-            return dict(ok=False, error=f'GitHub HTTP {resp.status}')
-    except HTTPError as e:
-        code = e.code
-        e.close()
-        return dict(ok=False, error=f'GitHub HTTP {code}')
-    except (URLError, OSError, HTTPException):
-        env = _clean_env()
-        try:
-            proc = subprocess.run(
-                ['/usr/bin/curl', '-q', '--proto', '=https', '--silent', '--max-time', '15',
-                 '-X', 'PUT', '--user-agent', AGENT,
-                 '-H', 'Accept: application/vnd.github+json',
-                 '-H', f'Authorization: Bearer {token}',
-                 '-H', 'Content-Type: application/json',
-                 '-H', 'X-GitHub-Api-Version: 2022-11-28',
-                 '--data-binary', '@-', '--write-out', '\n%{http_code}', url],
-                input=body, capture_output=True, timeout=18, env=env
-            )
-            _, _, code = proc.stdout.rpartition(b'\n')
-            if proc.returncode == 0 and code in (b'200', b'201'):
-                return dict(ok=True, url=f'https://github.com/skonuksal/ExileDeck/blob/main/docs/shots/{name}')
-            return dict(ok=False, error=f'GitHub upload failed ({code.decode(errors="ignore") or proc.returncode})')
-        except (OSError, subprocess.TimeoutExpired):
-            return dict(ok=False, error='GitHub upload timed out')
+        proc = subprocess.run(
+            ['/usr/bin/curl', '-q', '--proto', '=https', '--silent', '--max-time', '15',
+             '--user-agent', AGENT,
+             '-F', 'reqtype=fileupload',
+             '-F', 'time=24h',
+             '-F', f'fileToUpload=@{path}',
+             'https://litterbox.catbox.moe/resources/internals/api.php'],
+            capture_output=True, timeout=18, env=env
+        )
+        out = proc.stdout.decode('utf-8', errors='replace').strip()
+        if proc.returncode == 0 and out.startswith('https://'):
+            return dict(ok=True, url=out)
+        return dict(ok=False, error='Temp upload failed')
+    except (OSError, subprocess.TimeoutExpired):
+        return dict(ok=False, error='Temp upload timed out')
 
 
 def save_screenshot():
-    """Capture the full composited Gamescope screen (game + overlay) to ~/Pictures/ExileDeck/ and optionally upload to GitHub."""
+    """Capture the full composited Gamescope screen (game + overlay) to ~/Pictures/ExileDeck/ and get a 24h link."""
     from pathlib import Path
     data = capture_pipewire('png')
     ext = 'png'
@@ -677,9 +635,11 @@ def save_screenshot():
         res = dict(ok=True, path=str(out), name=out.name)
     except OSError as e:
         return dict(ok=False, error=f'Cannot save screenshot: {e}')
-    gh = upload_screenshot_github(data, out.name)
-    if gh is not None:
-        res['github'] = gh
+    up = upload_screenshot_temp(str(out))
+    if up.get('ok'):
+        res['url'] = up['url']
+    else:
+        res['upload_error'] = up.get('error', '')
     return res
 
 
@@ -1925,28 +1885,11 @@ class Plugin:
             active_ss_hotkey=key
         return active_ss_hotkey
 
-    async def set_gh_token(self,token):
-        from pathlib import Path
-        runtime=Path(os.getenv('DECKY_PLUGIN_RUNTIME_DIR') or '/tmp/exiledeck')
-        runtime.mkdir(parents=True,exist_ok=True)
-        p=runtime/'gh_token'
-        cleaned=(token or '').strip() if isinstance(token,str) else ''
-        if cleaned:
-            p.write_text(cleaned,encoding='utf-8')
-            os.chmod(p,0o600)
-            return True
-        if p.exists():
-            p.unlink()
-        return False
-
     async def take_screenshot(self):
         res=await asyncio.to_thread(save_screenshot)
         if res.get('ok'):
-            gh=res.get('github')
-            if gh and gh.get('ok'):
-                self.last='SS pushed to GitHub: docs/shots/'+res['name']
-            elif gh and not gh.get('ok'):
-                self.last='Saved locally · '+gh.get('error','GitHub failed')
+            if res.get('url'):
+                self.last='SS link (24h): '+res['url']
             else:
                 self.last='Saved SS: ~/Pictures/ExileDeck/'+res['name']
         else:

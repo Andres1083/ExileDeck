@@ -42,8 +42,7 @@ const query=callable<[string,string,string,string[]|SearchPayload],Reply>("query
 const setHotkeyBackend=callable<[string],string>("set_hotkey");
 const setRuneHotkeyBackend=callable<[string],string>("set_rune_hotkey");
 const setSsHotkeyBackend=callable<[string],string>("set_ss_hotkey");
-const setGhTokenBackend=callable<[string],boolean>("set_gh_token");
-const takeScreenshot=callable<[],{ok:boolean,path?:string,name?:string,error?:string,github?:{ok:boolean,url?:string,error?:string}}>("take_screenshot");
+const takeScreenshot=callable<[],{ok:boolean,path?:string,name?:string,url?:string,error?:string}>("take_screenshot");
 const key="ExileDeck.league";
 const modeKey="ExileDeck.runeshape";
 const interactiveKey="ExileDeck.interactive";
@@ -240,13 +239,19 @@ function PriceOverlayModal({
   });
   const [dirty,setDirty]=useState(false);
   const [ssNote,setSsNote]=useState("");
+  const [ssUrl,setSsUrl]=useState("");
   const [inspectIdx,setInspectIdx]=useState<number|null>(null);
 
   async function snapScreen(){
     setSsNote("Saving…");
     try{
       const r=await takeScreenshot();
-      setSsNote(r.ok ? (r.github?.ok ? "GitHub ✓" : "Saved ✓") : "SS failed");
+      if(r.ok && r.url){
+        setSsNote("Link ✓");
+        setSsUrl(r.url.replace(/^https:\/\//,""));
+      }else{
+        setSsNote(r.ok?"Saved ✓":"SS failed");
+      }
     }catch{
       setSsNote("SS failed");
     }
@@ -459,6 +464,7 @@ function PriceOverlayModal({
         </DialogButton>}
         <DialogButton className="exiledeck-btn exiledeck-chip" onClick={snapScreen} style={chipStyle(Boolean(ssNote))}>{ssNote || "📷"}</DialogButton>
         <DialogButton className="exiledeck-btn exiledeck-chip" onClick={closeModal} style={chipStyle(false)}>✕ B</DialogButton>
+        {ssUrl && <span style={{fontSize:11,color:"#ffce6b",alignSelf:"center",marginLeft:4,fontWeight:600}}>{ssUrl}</span>}
       </Focusable>
 
       {/* Compact Filter Chips */}
@@ -1070,17 +1076,11 @@ function Panel(){
     </div></Row>}
     </>}
     <Row><ButtonItem layout="below" disabled={!!busy} onClick={diagnose}>Test connection</ButtonItem></Row>
-    {Boolean(TextField) && <Row><TextField
-      label="GitHub SS token (local only)"
-      placeholder="ghp_... or github_pat_... (stored on Deck only)"
-      bIsPassword
-      onChange={e=>{void setGhTokenBackend(e.target.value)}}
-    /></Row>}
     {report && <Row><div style={{fontSize:14,lineHeight:1.6,overflowWrap:"anywhere"}}>
       {report.error||report.source}
       {report.rows?.map((line,i)=><div key={i} style={{color:line.endsWith("· OK")?"#78decc":"#ffd487"}}>{line}</div>)}
     </div></Row>}
-    <Row><div style={{fontSize:12,opacity:.8}}>v0.9.7 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
+    <Row><div style={{fontSize:12,opacity:.8}}>v0.9.8 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
   </PanelSection>
 }
 
