@@ -1,4 +1,4 @@
-name: Package DeckQuote
+name: Package ExileDeck
 on:
   push:
     tags: ['v*']
@@ -22,7 +22,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.ref_name }}
       - run: |
-          unzip -t DeckQuote-*.zip
-          gh release create "$GITHUB_REF_NAME" DeckQuote-*.zip --verify-tag --title "DeckQuote $GITHUB_REF_NAME" --generate-notes
+          unzip -t ExileDeck-*.zip
+          gh release create "$GITHUB_REF_NAME" ExileDeck-*.zip --verify-tag --title "ExileDeck $GITHUB_REF_NAME" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}

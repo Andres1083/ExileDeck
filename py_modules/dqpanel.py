@@ -51,7 +51,7 @@ class Panel:
         attr.colormap=bind(x,'XCreateColormap',U,P,U,P,I)(d,root,vi.visual,0)
         self.win=win=bind(x,'XCreateWindow',U,P,U,I,I,I,I,I,I,I,P,U,P)(
             d,root,0,0,w,h,0,32,1,vi.visual,2|8|512|8192,C.byref(attr))
-        bind(x,'XStoreName',I,P,U,S)(d,win,b'DeckQuote')
+        bind(x,'XStoreName',I,P,U,S)(d,win,b'ExileDeck')
         bind(self.ext,'XShapeCombineRectangles',None,P,U,I,I,I,P,I,I,I)(d,win,2,0,0,None,0,0,0)
         atom=bind(x,'XInternAtom',U,P,S,I)(d,b'GAMESCOPE_EXTERNAL_OVERLAY',0)
         one=U(1)
@@ -143,7 +143,7 @@ class Panel:
             if item['rarity']=='Gem':
                 info=['  ·  '.join(info)] if info else []
             if len(quotes)>3:
-                info=info+[f"+ {len(quotes)-3} more currencies in DeckQuote"]
+                info=info+[f"+ {len(quotes)-3} more currencies in ExileDeck"]
             ordered_mods=[]
             if mods:
                 ordered_mods=[m for m in mods if m['id'] in bounds]+[m for m in mods if m['id'] not in bounds]
@@ -235,9 +235,9 @@ class Panel:
                         fit(end,top+40,"OFF",12,dim,42,True)
                 if extra_mods:
                     top+=23
-                    fit(start,top+40,f"+ {extra_mods} more mod{'s' if extra_mods>1 else ''} in DeckQuote",12,muted,w-35)
+                    fit(start,top+40,f"+ {extra_mods} more mod{'s' if extra_mods>1 else ''} in ExileDeck",12,muted,w-35)
                 top+=23
-                fit(start,top+40,"Open DeckQuote (… button) to toggle mods & filters",12,muted,w-35)
+                fit(start,top+40,"Open ExileDeck (… button) to toggle mods & filters",12,muted,w-35)
             else:
                 for note in info:
                     top+=23

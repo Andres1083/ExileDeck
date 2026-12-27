@@ -27,9 +27,11 @@ type SearchPayload=SearchFilters & {mods:string[]|Record<string,number|null>};
 type Reply={checkedAt?:string,quotes?:Quote[],listings?:Listing[],total?:string|null,sample?:number,details?:string[],gems?:string[],match?:string,scope?:string,filters?:SearchFilters,bounds?:Record<string,number|null>,attempts?:number,automatic?:boolean,warning?:string,error?:string,leagues?:string[],item?:Gear,raw?:string,source?:string,rows?:string[]};
 
 const query=callable<[string,string,string,string[]|SearchPayload],Reply>("query");
-const key="DeckQuote.league";
-const modeKey="DeckQuote.runeshape";
-const interactiveKey="DeckQuote.interactive";
+const setHotkeyBackend=callable<[string],string>("set_hotkey");
+const key="ExileDeck.league";
+const modeKey="ExileDeck.runeshape";
+const interactiveKey="ExileDeck.interactive";
+const hotkeyKey="ExileDeck.hotkey";
 type History={enabled:boolean,last:string,history:{name:string,stack:number,price:string,coin?:Coin,best:boolean}[]};
 const showQuote=callable<[Gear,Reply,string],void>("show_quote");
 const hideOverlay=callable<[],void>("hide_overlay");
@@ -38,11 +40,30 @@ const settings=callable<[boolean|null],History>("settings");
 const chunk=callable<[number,number],string>("chunk");
 const rewards=callable<[number,Awaited<ReturnType<typeof scan>>,string],void>("rewards");
 
+const HOTKEY_OPTIONS=[
+  {label:"F9 (Recommended)",data:"F9"},
+  {label:"F10",data:"F10"},
+  {label:"F11",data:"F11"},
+  {label:"F7",data:"F7"},
+  {label:"F6",data:"F6"},
+  {label:"F8 (Legacy)",data:"F8"},
+];
+
 let activeFrame=0;
 let activeModal:{Close:()=>void}|null=null;
 
+function getStored(newKey:string,oldKey:string){
+  return localStorage.getItem(newKey) ?? localStorage.getItem(oldKey) ?? "";
+}
+
+function getHotkey(){
+  const saved=localStorage.getItem(hotkeyKey)||"F9";
+  return HOTKEY_OPTIONS.some(o=>o.data===saved)?saved:"F9";
+}
+
 function isInteractiveEnabled(){
-  return localStorage.getItem(interactiveKey)!=="false";
+  const v=localStorage.getItem(interactiveKey) ?? localStorage.getItem("DeckQuote.interactive");
+  return v!=="false";
 }
 
 function calcMin(roll:number|null,percent:number){
@@ -76,7 +97,7 @@ async function screenshot(serial:number,size:number){
       offset+=part.length;
     }
     const rows=await scan(new Blob(pieces as BlobPart[]));
-    if(serial===activeFrame)await rewards(serial,rows,localStorage.getItem(key)||"");
+    if(serial===activeFrame)await rewards(serial,rows,getStored(key,"DeckQuote.league"));
   }catch(e){
     if(serial===activeFrame)await show("Runeshape",e instanceof Error?e.message:"Scan failed.");
   }
@@ -508,7 +529,7 @@ async function triggered(raw:string,message:string){
     if(!raw)throw Error(message || "No new item detected.");
     const info=await query("leagues","","",[]);
     const list=info.leagues||[];
-    const saved=localStorage.getItem(key)||"";
+    const saved=getStored(key,"DeckQuote.league");
     const league=list.includes(saved)?saved:list[0];
     if(!league)throw Error(info.error||"League lookup failed. Run Test connection.");
     const data=await query("read",raw,league,[]);
@@ -523,7 +544,7 @@ async function triggered(raw:string,message:string){
       }
     }else await show(data.item.name,res.error||"No price available.");
   }catch(e){
-    await show("DeckQuote",e instanceof Error?e.message:"Check Decky connection.");
+    await show("ExileDeck",e instanceof Error?e.message:"Check Decky connection.");
   }finally{running=false}
 }
 
@@ -586,7 +607,7 @@ function GemLookup({league}:{league:string}){
     query("gems","","",[]).then(r=>{
       setCatalog(r.gems||[]);
       if(r.error)setResult(r);
-    }).catch(()=>setResult({error:"Gem list unavailable. Try F8 on a gem."})).finally(()=>setBusy(false));
+    }).catch(()=>setResult({error:`Gem list unavailable. Try ${getHotkey()} on a gem.`})).finally(()=>setBusy(false));
   },[]);
   const canType=Boolean(TextField);
   const term=search.trim().toLowerCase();
@@ -611,7 +632,7 @@ function GemLookup({league}:{league:string}){
         if(corrupted)lines.push("Corrupted");
       }
       setResult(await autoPrice(lines.join("\n"),league));
-    }catch{setResult({error:"Gem lookup failed. Reopen DeckQuote."})}
+    }catch{setResult({error:"Gem lookup failed. Reopen ExileDeck."})}
     finally{setBusy(false)}
   }
   const options=(max:number,min=1)=>["Any",...Array.from({length:max-min+1},(_,i)=>String(max-i))];
@@ -656,6 +677,7 @@ const CORRUPTED_OPTIONS:[string,"any"|"true"|"false"][]=[
 function Panel(){
   const [lookup,setLookup]=useState(false);
   const [interactive,setInteractive]=useState<boolean>(isInteractiveEnabled);
+  const [hotkey,setHotkey]=useState<string>(getHotkey);
   const visible=useQuickAccessVisible();
   const [status,setStatus]=useState<History>();
   async function refresh(enabled:boolean|null){
@@ -733,7 +755,7 @@ function Panel(){
         const res=await query("leagues","","",[]);
         const list=res.leagues || [];
         if(!list.length){setResult({error:res.error||"No leagues found."});return}
-        const saved=localStorage.getItem(key)||"";
+        const saved=getStored(key,"DeckQuote.league");
         l=list.includes(saved)?saved:list[0];
         setLeague(l);setLeagues(list);setWarning(res.warning||"");
       }
@@ -768,10 +790,22 @@ function Panel(){
 
   return <PanelSection>
     <Row><ToggleField
-      label="Interactive overlay (F8)"
+      label={`Interactive overlay (${hotkey})`}
       description="Opens PoE Overlay popup with controller focus to tick mods & adjust rolls. B returns to game."
       checked={interactive}
       onChange={v=>{setInteractive(v);localStorage.setItem(interactiveKey,String(v))}}
+    /></Row>
+    <Row><DropdownItem
+      label="Price-check hotkey"
+      layout="below"
+      disabled={!!busy}
+      selectedOption={hotkey}
+      rgOptions={HOTKEY_OPTIONS}
+      onChange={({data:hk})=>{
+        setHotkey(hk);
+        localStorage.setItem(hotkeyKey,hk);
+        void setHotkeyBackend(hk);
+      }}
     /></Row>
     <Row><ToggleField label="Runeshape scan" description="Steam + R1 · Reads new PoE 2 screenshots locally. Prices stay on screen for 15 seconds." checked={!!status?.enabled} onChange={v=>void refresh(v)}/></Row>
     {status?.last && <Row><div style={{fontSize:13,lineHeight:1.6}}>
@@ -793,7 +827,7 @@ function Panel(){
       {item && <div style={{fontSize:18,fontWeight:600}}>{item.name}</div>}
       {item && item.name!==item.base && <div style={{fontSize:13,color:"#b0c7d5"}}>{item.base}</div>}
       {busy?<div style={{color:"#ffd487",marginTop:6}}>{busy}</div>:<QuoteView result={result} item={item} dirty={dirty}/>}
-      {!item && !busy && <div>Select gear, a gem or currency and press F8. For Runeshape use Steam + R1.</div>}
+      {!item && !busy && <div>Select gear, a gem or currency and press {hotkey}. For Runeshape use Steam + R1.</div>}
     </div></Row>
     {item && data.raw && league && item.rarity!=="Currency" && <Row><ButtonItem layout="below" disabled={!!busy} onClick={()=>openPriceOverlay(item,data.raw!,league,result)}>
       Open full PoE Overlay
@@ -868,14 +902,15 @@ function Panel(){
       {report.error||report.source}
       {report.rows?.map((line,i)=><div key={i} style={{color:line.endsWith("· OK")?"#78decc":"#ffd487"}}>{line}</div>)}
     </div></Row>}
-    <Row><div style={{fontSize:12,opacity:.8}}>v0.6.0 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
+    <Row><div style={{fontSize:12,opacity:.8}}>v0.7.0 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
   </PanelSection>
 }
 
 export default definePlugin(()=>{
   const handler=addEventListener("scan",triggered);
   const frame=addEventListener("screenshot",screenshot);
-  void settings(localStorage.getItem(modeKey)==="true");
+  void settings(getStored(modeKey,"DeckQuote.runeshape")==="true");
+  void setHotkeyBackend(getHotkey());
   return {
     onDismount:()=>{
       removeEventListener("scan",handler);removeEventListener("screenshot",frame);
@@ -885,7 +920,7 @@ export default definePlugin(()=>{
         activeModal=null;
       }
     },
-    name:"DeckQuote",titleView:<div className={staticClasses.Title}>DeckQuote</div>,
+    name:"ExileDeck",titleView:<div className={staticClasses.Title}>ExileDeck</div>,
     content:<Panel/>,icon:<FaCoins/>
   }
 });

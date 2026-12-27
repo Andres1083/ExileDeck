@@ -22,7 +22,7 @@ NINJA = "https://poe.ninja/poe2/api/economy/exchange/current/overview?"
 cache = {}
 wait_until = {}
 lock = asyncio.Lock()
-AGENT = "DeckQuote/0.6.0 (Steam Deck; personal use)"
+AGENT = "ExileDeck/0.7.0 (Steam Deck; personal use)"
 INDEX = 'https://poe.ninja/poe2/api/data/index-state'
 
 
@@ -232,7 +232,7 @@ def xread(display):
         root = bind('XDefaultRootWindow', U, P)(d)
         w = bind('XCreateSimpleWindow', U, P,U,I,I,I,I,I,U,U)(d,root,0,0,1,1,0,0,0)
         atom = bind('XInternAtom', U, P,c.c_char_p,I)
-        clip, utf, prop = [atom(d,a,0) for a in (b'CLIPBOARD',b'UTF8_STRING',b'DECKQUOTE')]
+        clip, utf, prop = [atom(d,a,0) for a in (b'CLIPBOARD',b'UTF8_STRING',b'EXILEDECK')]
         bind('XConvertSelection', I, P,U,U,U,U,U)(d,clip,utf,prop,w,0)
         event = (c.c_long*24)()
         check = bind('XCheckTypedEvent', I, P,I,P)
@@ -254,8 +254,19 @@ def xread(display):
     return ''
 
 
+HOTKEYS = {
+    'F9': 0xffc6,
+    'F10': 0xffc7,
+    'F11': 0xffc8,
+    'F7': 0xffc4,
+    'F6': 0xffc3,
+    'F8': 0xffc5,
+}
+active_hotkey = 'F9'
+
+
 class Hotkey:
-    """Observe F8 on one XWayland display. Only send the chord to focused PoE2."""
+    """Observe configured hotkey (default F9) on one XWayland display. Only send the chord to focused PoE2."""
     def __init__(self, name):
         import ctypes as c
         self.name = name
@@ -274,8 +285,17 @@ class Hotkey:
         self.d=x.XOpenDisplay(name.encode())
         if not self.d:
             raise OSError("No X display")
-        self.keys=[x.XKeysymToKeycode(self.d,k) for k in (0xffc5,0xffe3,0xffe9,0x63)]
+        self.bound_name=''
+        self.keys=[0,0,0,0]
         self.down=False
+        self.sync_key()
+
+    def sync_key(self):
+        if self.bound_name!=active_hotkey:
+            sym=HOTKEYS.get(active_hotkey,HOTKEYS['F9'])
+            self.keys=[self.x.XKeysymToKeycode(self.d,k) for k in (sym,0xffe3,0xffe9,0x63)]
+            self.bound_name=active_hotkey
+            self.down=False
 
     def focused(self):
         c=self.c
@@ -289,6 +309,7 @@ class Hotkey:
             self.x.XFree(title)
 
     def pressed(self):
+        self.sync_key()
         buf=(self.c.c_ubyte*32)()
         self.x.XQueryKeymap(self.d,buf)
         def held(k):
@@ -316,12 +337,28 @@ class Hotkey:
         event=(c.c_long*24)()
         while self.x.XCheckTypedEvent(self.d,base.value,event):
             pass
+        # Wait briefly for the trigger key to release so it does not collide with Ctrl+Alt+C.
+        buf=(c.c_ubyte*32)()
+        trig=self.keys[0]
+        for _ in range(8):
+            self.x.XQueryKeymap(self.d,buf)
+            if not (buf[trig//8] & (1<<(trig%8))):
+                break
+            time.sleep(.015)
         if not self.focused():
             return ''
         fixes.XFixesSelectSelectionInput(*args,1)
-        for state,keys in [(1,self.keys[1:]),(0,self.keys[:0:-1])]:
-            for key in keys:
-                self.xt.XTestFakeKeyEvent(self.d,key,state,0)
+        ctrl,alt,ckey=self.keys[1],self.keys[2],self.keys[3]
+        self.xt.XTestFakeKeyEvent(self.d,ctrl,1,0)
+        self.xt.XTestFakeKeyEvent(self.d,alt,1,0)
+        self.x.XFlush(self.d)
+        time.sleep(.018)
+        self.xt.XTestFakeKeyEvent(self.d,ckey,1,0)
+        self.x.XFlush(self.d)
+        time.sleep(.018)
+        self.xt.XTestFakeKeyEvent(self.d,ckey,0,0)
+        self.xt.XTestFakeKeyEvent(self.d,alt,0,0)
+        self.xt.XTestFakeKeyEvent(self.d,ctrl,0,0)
         self.x.XFlush(self.d)
         try:
             for _ in range(60):
@@ -376,7 +413,7 @@ def gem_names():
              for e in group.get('entries',[]) if isinstance(e.get('type'),str)
              and e['type'] not in ('Uncut Skill Gem','Uncut Spirit Gem')}
     if not names:
-        raise ValueError('No gem names returned. Try F8 on a gem.')
+        raise ValueError(f'No gem names returned. Try {active_hotkey} on a gem.')
     return sorted(names,key=str.casefold)
 
 
@@ -445,7 +482,7 @@ COINS = {'exalted':'ex','divine':'div','chaos':'c','regal':'reg','alch':'alch',
 
 
 def icon_cache_dir():
-    base = os.getenv('DECKY_PLUGIN_RUNTIME_DIR') or '/tmp/deckquote'
+    base = os.getenv('DECKY_PLUGIN_RUNTIME_DIR') or '/tmp/exiledeck'
     folder = os.path.join(base, 'icons')
     os.makedirs(folder, exist_ok=True)
     return folder
@@ -729,7 +766,7 @@ def parse_mods(parts, by_kind):
 
 def parse(raw):
     if not valid(raw):
-        raise ValueError("No item found. Select an English item and press F8.")
+        raise ValueError(f"No item found. Select an English item and press {active_hotkey}.")
     parts = re.split(r'\n-{5,}\n', raw.replace('\r', '').strip())
     header = parts[0].splitlines()
     rarity = next(line[8:] for line in header if line.startswith('Rarity: '))
@@ -1243,7 +1280,13 @@ class Plugin:
             return
         self.history=result['entries']
         self.last=league+' · '+(result['warning'] or 'Stack totals · gold = highest priced')
-        self.display(self.history,'DeckQuote',self.last,15)
+        self.display(self.history,'ExileDeck',self.last,15)
+
+    async def set_hotkey(self,key):
+        global active_hotkey
+        if isinstance(key,str) and key in HOTKEYS:
+            active_hotkey=key
+        return active_hotkey
 
     async def query(self,action,raw,league,selected):
         async with lock:
