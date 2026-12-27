@@ -22,7 +22,7 @@ NINJA = "https://poe.ninja/poe2/api/economy/exchange/current/overview?"
 cache = {}
 wait_until = {}
 lock = asyncio.Lock()
-AGENT = "ExileDeck/0.9.4 (Steam Deck; personal use)"
+AGENT = "ExileDeck/0.9.5 (Steam Deck; personal use)"
 INDEX = 'https://poe.ninja/poe2/api/data/index-state'
 
 

@@ -509,21 +509,21 @@ function PriceOverlayModal({
 
       {/* Two-Column Content */}
       <Focusable flow-children="row" style={{display:"flex",gap:14,alignItems:"flex-start"}}>
-        {/* Left: Prices, Selectable Listings & Item Inspector */}
+        {/* Left: Prices, Item Inspector (always visible) & Vertical Selectable Listings */}
         <Focusable flow-children="column" style={{
-          flex:"0 0 41%",
+          flex:"0 0 42%",
           background:"#122431",
           borderRadius:6,
           padding:"10px 12px",
           border:"1px solid #243b49",
           boxSizing:"border-box",
-          maxHeight:375,
+          maxHeight:395,
           overflowY:"auto",
         }}>
           {dirty && <div style={{background:"#3b2f12",color:"#ffd487",padding:"4px 8px",borderRadius:4,fontSize:11,fontWeight:600,marginBottom:8}}>
             Filters changed — press Search
           </div>}
-          {result.sample!==undefined && <div style={{background:"#1b3342",padding:"6px 8px",borderRadius:4,marginBottom:8,fontSize:12}}>
+          {result.sample!==undefined && <div style={{background:"#1b3342",padding:"6px 8px",borderRadius:4,marginBottom:6,fontSize:12}}>
             <b>{result.total==null?"Matches unknown":result.total+(result.total==="1"?" match":" matches")}</b>
             {result.scope && <span style={{color:"#b0c7d5"}}> · {result.scope}</span>}
             <div style={{color:result.sample<3?"#ffd487":"#78decc",fontSize:11}}>
@@ -532,61 +532,35 @@ function PriceOverlayModal({
             </div>
           </div>}
           {result.error && <div style={{color:"#ffd487",fontSize:13,marginBottom:6}}>{result.error}</div>}
-          {result.quotes?.map(q=><div key={q.name} style={{padding:"6px 0",borderBottom:"1px solid #294150",fontSize:18}}>
-            <Amount coin={q} amount={q.amount} size={26}/>
-            {q.count!==undefined && <div style={{fontSize:12,color:"#a8c0cf",marginTop:2}}>
+          {result.quotes?.map(q=><div key={q.name} style={{padding:"5px 0",borderBottom:"1px solid #294150",fontSize:17}}>
+            <Amount coin={q} amount={q.amount} size={24}/>
+            {q.count!==undefined && <div style={{fontSize:11,color:"#a8c0cf",marginTop:1}}>
               {q.low===q.high?"Ask "+q.low:"Range "+q.low+"–"+q.high} · {q.count} {q.count===1?"listing":"listings"}
             </div>}
           </div>)}
-          {!!result.listings?.length && <div style={{marginTop:8}}>
-            <div style={{fontSize:10,letterSpacing:.8,color:"#8fa9ba",marginBottom:5}}>
-              LOWEST LISTINGS <span style={{color:"#64d5bd"}}>(press A to inspect item)</span>
-            </div>
-            <Focusable flow-children="row" style={{display:"flex",flexWrap:"wrap",gap:"5px 6px",padding:"2px 0"}}>
-              {result.listings.slice(0,10).map((l,i)=>{
-                const selected=inspectIdx===i;
-                return <DialogButton
-                  key={i}
-                  className="exiledeck-btn"
-                  onClick={()=>setInspectIdx(selected?null:i)}
-                  style={{
-                    display:"inline-flex",alignItems:"center",gap:4,
-                    padding:"3px 7px",minWidth:0,borderRadius:4,fontSize:12,lineHeight:"16px",
-                    background:selected?"#234d5b":"#1a303e",
-                    color:"#edf5fa",
-                    border:selected?"1px solid #ffce6b":"1px solid #2b4554",
-                  }}
-                >
-                  <span>{l.amount}</span>
-                  <CoinIcon coin={l} size={15}/>
-                  {l.age && <span style={{color:"#9ab4c4",fontSize:11}}>{l.age}</span>}
-                </DialogButton>;
-              })}
-            </Focusable>
-          </div>}
           {inspectIdx!==null && result.listings?.[inspectIdx] && (()=>{
             const l=result.listings[inspectIdx];
             const hasDetails=Boolean(l.item_name || l.base || l.props?.length || l.implicits?.length || l.runes?.length || l.fractured?.length || l.explicits?.length);
             return <div style={{
-              marginTop:9,
+              marginTop:7,
               background:"#0a141c",
               border:"1px solid #ffce6b",
               borderRadius:5,
-              padding:"8px 10px",
-              fontSize:12,
-              lineHeight:1.4,
+              padding:"7px 9px",
+              fontSize:11.5,
+              lineHeight:1.38,
             }}>
-              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:6,marginBottom:4}}>
-                <span style={{color:"#ffce6b",fontWeight:700,fontSize:13}}>{l.item_name || l.base || "Listed Item"}</span>
-                <Amount coin={l} amount={l.amount} size={16} showName={false}/>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:6,marginBottom:3}}>
+                <span style={{color:"#ffce6b",fontWeight:700,fontSize:12.5}}>{l.item_name || l.base || "Listed Item"}</span>
+                <Amount coin={l} amount={l.amount} size={15} showName={false}/>
               </div>
-              <div style={{fontSize:11,color:"#9bb4c4",marginBottom:4}}>
+              <div style={{fontSize:10.5,color:"#9bb4c4",marginBottom:4}}>
                 {l.base && l.base!==l.item_name ? l.base : ""}
                 {l.ilvl ? `${l.base && l.base!==l.item_name ? " · " : ""}iLvl ${l.ilvl}` : ""}
                 {l.corrupted ? " · CORRUPTED" : ""}
                 {l.age ? ` · ${l.age} ago` : ""}
               </div>
-              {!!l.props?.length && <div style={{fontSize:11,color:"#cbdbe6",marginBottom:4,paddingBottom:4,borderBottom:"1px solid #1f3340"}}>
+              {!!l.props?.length && <div style={{fontSize:10.5,color:"#cbdbe6",marginBottom:4,paddingBottom:3,borderBottom:"1px solid #1f3340"}}>
                 {l.props.join(" · ")}
               </div>}
               {!hasDetails && <div style={{color:"#8fa9ba",fontSize:11}}>No item modifiers returned for this listing.</div>}
@@ -596,7 +570,39 @@ function PriceOverlayModal({
               {l.explicits?.map((m,idx)=><div key={"exp"+idx} style={{color:"#a8ccf0"}}>{m}</div>)}
             </div>;
           })()}
-          {result.match && <div style={{marginTop:8,fontSize:12,fontWeight:600,color:/Base only|Offline/.test(result.match)?"#ffd487":"#78decc"}}>
+          {!!result.listings?.length && <div style={{marginTop:7}}>
+            <div style={{fontSize:10,letterSpacing:.8,color:"#8fa9ba",marginBottom:4}}>
+              LOWEST LISTINGS <span style={{color:"#64d5bd"}}>(A: inspect · →: mods)</span>
+            </div>
+            <div style={{display:"flex",flexDirection:"column",gap:4,padding:"2px 0"}}>
+              {result.listings.slice(0,10).map((l,i)=>{
+                const selected=inspectIdx===i;
+                const label=l.base || l.item_name || "";
+                return <DialogButton
+                  key={i}
+                  className="exiledeck-btn"
+                  onClick={()=>setInspectIdx(selected?null:i)}
+                  style={{
+                    display:"flex",alignItems:"center",justifyContent:"space-between",gap:6,
+                    width:"100%",padding:"4px 8px",minWidth:0,borderRadius:4,fontSize:12,lineHeight:"16px",
+                    background:selected?"#234d5b":"#1a303e",
+                    color:"#edf5fa",
+                    border:selected?"1px solid #ffce6b":"1px solid #2b4554",
+                  }}
+                >
+                  <span style={{display:"inline-flex",alignItems:"center",gap:5,flexShrink:0}}>
+                    <span style={{fontWeight:700}}>{l.amount}</span>
+                    <CoinIcon coin={l} size={16}/>
+                    {l.age && <span style={{color:"#9ab4c4",fontSize:11}}>{l.age}</span>}
+                  </span>
+                  <span style={{fontSize:11,color:selected?"#ffce6b":"#9ab4c4",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>
+                    {selected ? "▼ Hide" : label}
+                  </span>
+                </DialogButton>;
+              })}
+            </div>
+          </div>}
+          {result.match && <div style={{marginTop:7,fontSize:11.5,fontWeight:600,color:/Base only|Offline/.test(result.match)?"#ffd487":"#78decc"}}>
             {result.automatic?"Auto":"Manual"} · {result.match}{(result.attempts||0)>1?" · Step "+result.attempts:""}
           </div>}
         </Focusable>
@@ -1069,7 +1075,7 @@ function Panel(){
       {report.error||report.source}
       {report.rows?.map((line,i)=><div key={i} style={{color:line.endsWith("· OK")?"#78decc":"#ffd487"}}>{line}</div>)}
     </div></Row>}
-    <Row><div style={{fontSize:12,opacity:.8}}>v0.9.4 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
+    <Row><div style={{fontSize:12,opacity:.8}}>v0.9.5 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
   </PanelSection>
 }
 
