@@ -353,3 +353,16 @@ class OverlayTests(unittest.TestCase):
         self.assertEqual(sent_q['filters']['type_filters']['filters']['ilvl'], {'min': 84})
         self.assertEqual(sent_q['filters']['misc_filters']['filters']['corrupted'], {'option': 'false'})
 
+    def test_currency_icon_attachment(self):
+        try:
+            main.register_icon_url('exalted', '/gen/image/exalted.png')
+            c = main.coin('exalted')
+            self.assertEqual(c['icon'], 'https://web.poecdn.com/gen/image/exalted.png')
+            c2 = main.coin('exalted-orb')
+            self.assertEqual(c2['icon'], 'https://web.poecdn.com/gen/image/exalted.png')
+        finally:
+            main.ICON_URLS.clear()
+            main.ICON_FILES.clear()
+            main.ICON_DATA.clear()
+
+

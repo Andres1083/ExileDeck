@@ -1,32 +1,61 @@
 import {scan} from "./runes/scan";
 import {addEventListener, removeEventListener, callable, definePlugin, useQuickAccessVisible} from "@decky/api";
-import {PanelSection, PanelSectionRow as Row, ButtonItem, DropdownItem, ToggleField, TextField, staticClasses} from "@decky/ui";
-import {useEffect,useState} from "react";
+import {
+  PanelSection,
+  PanelSectionRow as Row,
+  ButtonItem,
+  DropdownItem,
+  ToggleField,
+  TextField,
+  Focusable,
+  DialogButton,
+  DialogButtonPrimary,
+  ModalRoot,
+  showModal,
+  staticClasses,
+} from "@decky/ui";
+import {useEffect, useState} from "react";
 import {FaCoins} from "react-icons/fa";
 
 type Mod={id:string,label:string,roll:number|null,min:number|null,kind?:string,tier?:number,affix?:string};
 type Gear={name:string,base:string,rarity:string,category?:string,category_label?:string,ilvl?:number,corrupted?:boolean,mods:Mod[],unmatched?:string[]};
-type Coin={code:string,name:string};
+type Coin={code:string,name:string,icon?:string,icon_path?:string};
 type Quote=Coin & {amount:string,low?:string,high?:string,count?:number};
 type Listing=Coin & {amount:string,age:string};
 type SearchFilters={match_base:boolean,use_ilvl:boolean,corrupted:"any"|"true"|"false",status:"available"|"any",percent:number};
-type SearchPayload=SearchFilters & {mods:string[]};
+type SearchPayload=SearchFilters & {mods:string[]|Record<string,number|null>};
 type Reply={checkedAt?:string,quotes?:Quote[],listings?:Listing[],total?:string|null,sample?:number,details?:string[],gems?:string[],match?:string,scope?:string,filters?:SearchFilters,bounds?:Record<string,number|null>,attempts?:number,automatic?:boolean,warning?:string,error?:string,leagues?:string[],item?:Gear,raw?:string,source?:string,rows?:string[]};
+
 const query=callable<[string,string,string,string[]|SearchPayload],Reply>("query");
 const key="DeckQuote.league";
+const modeKey="DeckQuote.runeshape";
+const interactiveKey="DeckQuote.interactive";
 type History={enabled:boolean,last:string,history:{name:string,stack:number,price:string,coin?:Coin,best:boolean}[]};
 const showQuote=callable<[Gear,Reply,string],void>("show_quote");
+const hideOverlay=callable<[],void>("hide_overlay");
 const show=callable<[string,string],void>("show");
 const settings=callable<[boolean|null],History>("settings");
 const chunk=callable<[number,number],string>("chunk");
 const rewards=callable<[number,Awaited<ReturnType<typeof scan>>,string],void>("rewards");
-const modeKey="DeckQuote.runeshape";
+
 let activeFrame=0;
+let activeModal:{Close:()=>void}|null=null;
+
+function isInteractiveEnabled(){
+  return localStorage.getItem(interactiveKey)!=="false";
+}
 
 function calcMin(roll:number|null,percent:number){
   if(roll===null||percent<=0)return null;
   if(roll<1)return Math.round(roll*percent)/100;
   return Math.max(1,Math.floor(roll*percent/100));
+}
+
+function stepSize(roll:number){
+  if(roll<1)return 0.1;
+  if(roll<=15)return 1;
+  if(roll<=60)return 5;
+  return Math.max(5,Math.round(roll*0.1));
 }
 
 function modPrefix(m:Mod){
@@ -52,14 +81,425 @@ async function screenshot(serial:number,size:number){
     if(serial===activeFrame)await show("Runeshape",e instanceof Error?e.message:"Scan failed.");
   }
 }
+
 async function autoPrice(raw:string,league:string){
   const result=await query("auto",raw,league,[]);
   result.checkedAt=new Date().toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit"});
   return result;
 }
+
 let latest="";
 let lastQuote:{raw:string,league:string,result:Reply}|undefined;
 let running=false;
+
+function CoinIcon({coin,size=24}:{coin:Coin,size?:number}){
+  const [failed,setFailed]=useState(false);
+  const color=({ex:"#ffce6b",div:"#d4c4ff",c:"#9cdbff"} as Record<string,string>)[coin.code]||"#78decc";
+  if(coin.icon && !failed){
+    return <img
+      src={coin.icon}
+      alt={coin.name}
+      onError={()=>setFailed(true)}
+      style={{width:size,height:size,objectFit:"contain",verticalAlign:"middle",flexShrink:0}}
+    />;
+  }
+  return <span style={{
+    display:"inline-flex",alignItems:"center",justifyContent:"center",
+    width:size,height:size,borderRadius:"50%",border:"1px solid "+color,
+    color,fontSize:Math.max(9,Math.round(size*(coin.code.length>3?0.36:0.46))),fontWeight:700,flexShrink:0
+  }}>{coin.code}</span>;
+}
+
+function Amount({coin,amount,size=26,showName=true}:{coin:Coin,amount:string,size?:number,showName?:boolean}){
+  return <span style={{display:"inline-flex",alignItems:"center",gap:6,fontWeight:600}}>
+    <span>{amount}</span>
+    <CoinIcon coin={coin} size={size}/>
+    {showName && <span style={{fontSize:13,color:"#c7d9e3",fontWeight:400}}>{coin.name}</span>}
+  </span>;
+}
+
+const PERCENT_STEPS=[100,90,80,70,60,0];
+const CORRUPTED_STEPS:("any"|"false"|"true")[]=["any","false","true"];
+
+function PriceOverlayModal({
+  item,
+  raw,
+  league,
+  initialResult,
+  closeModal,
+}:{
+  item:Gear,
+  raw:string,
+  league:string,
+  initialResult:Reply,
+  closeModal?:()=>void,
+}){
+  const [result,setResult]=useState<Reply>(initialResult);
+  const [busy,setBusy]=useState(false);
+  const [percent,setPercent]=useState<number>(initialResult.filters?.percent && initialResult.filters.percent>0 ? initialResult.filters.percent : 80);
+  const [matchBase,setMatchBase]=useState<boolean>(initialResult.filters ? initialResult.filters.match_base : !item.category);
+  const [useIlvl,setUseIlvl]=useState<boolean>(Boolean(initialResult.filters?.use_ilvl));
+  const [corrupted,setCorrupted]=useState<"any"|"true"|"false">(initialResult.filters?.corrupted || "any");
+  const [includeOffline,setIncludeOffline]=useState<boolean>(initialResult.filters?.status==="any");
+  const [selectedMods,setSelectedMods]=useState<Record<string,number|null>>(()=>{
+    const init:Record<string,number|null>={};
+    const b=initialResult.bounds||{};
+    for(const m of item.mods){
+      if(Object.prototype.hasOwnProperty.call(b,m.id)){
+        init[m.id]=b[m.id];
+      }
+    }
+    return init;
+  });
+  const [dirty,setDirty]=useState(false);
+
+  const activeIds=Object.keys(selectedMods);
+  const isGear=item.rarity!=="Currency" && item.rarity!=="Gem";
+
+  function applyPercent(nextPct:number){
+    setPercent(nextPct);
+    setSelectedMods(prev=>{
+      const updated:Record<string,number|null>={};
+      for(const m of item.mods){
+        if(Object.prototype.hasOwnProperty.call(prev,m.id)){
+          updated[m.id]=calcMin(m.roll,nextPct);
+        }
+      }
+      return updated;
+    });
+    setDirty(true);
+  }
+
+  function toggleMod(m:Mod){
+    setSelectedMods(prev=>{
+      const next={...prev};
+      if(Object.prototype.hasOwnProperty.call(next,m.id)){
+        delete next[m.id];
+      }else{
+        next[m.id]=calcMin(m.roll,percent);
+      }
+      return next;
+    });
+    setDirty(true);
+  }
+
+  function nudgeMod(m:Mod,dir:-1|1){
+    const roll=m.roll;
+    if(roll===null)return;
+    const step=stepSize(roll);
+    setSelectedMods(prev=>{
+      const cur=prev[m.id];
+      const base=cur===null||cur===undefined ? (calcMin(roll,80) ?? roll) : cur;
+      let nextVal=dir>0 ? base+step : base-step;
+      if(roll<1){
+        nextVal=Math.max(0,Math.min(roll,Math.round(nextVal*100)/100));
+      }else{
+        nextVal=Math.max(0,Math.min(roll,Math.round(nextVal)));
+      }
+      return {...prev,[m.id]:nextVal<=0?null:nextVal};
+    });
+    setDirty(true);
+  }
+
+  function selectAll(on:boolean){
+    if(!on){
+      setSelectedMods({});
+    }else{
+      const next:Record<string,number|null>={};
+      for(const m of item.mods){
+        next[m.id]=calcMin(m.roll,percent);
+      }
+      setSelectedMods(next);
+    }
+    setDirty(true);
+  }
+
+  async function runManualSearch(){
+    if(busy)return;
+    setBusy(true);
+    try{
+      const payload:SearchPayload={
+        mods:selectedMods,
+        percent,
+        match_base:matchBase,
+        use_ilvl:useIlvl,
+        corrupted,
+        status:includeOffline?"any":"available",
+      };
+      const quote=await query("price",raw,league,payload);
+      quote.checkedAt=new Date().toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit"});
+      if(raw===latest && (quote.quotes?.length || quote.sample!==undefined)){
+        lastQuote={raw,league,result:quote};
+      }
+      setResult(quote);
+      setDirty(false);
+    }catch{
+      setResult({error:"Trade search failed."});
+    }finally{
+      setBusy(false);
+    }
+  }
+
+  async function runAutoSearch(){
+    if(busy)return;
+    setBusy(true);
+    try{
+      const quote=await autoPrice(raw,league);
+      if(raw===latest && (quote.quotes?.length || quote.sample!==undefined)){
+        lastQuote={raw,league,result:quote};
+      }
+      setResult(quote);
+      const b=quote.bounds||{};
+      const next:Record<string,number|null>={};
+      for(const m of item.mods){
+        if(Object.prototype.hasOwnProperty.call(b,m.id))next[m.id]=b[m.id];
+      }
+      setSelectedMods(next);
+      const f=quote.filters;
+      setPercent(f?.percent && f.percent>0 ? f.percent : 80);
+      setMatchBase(f ? f.match_base : !item.category);
+      setUseIlvl(Boolean(f?.use_ilvl));
+      setCorrupted(f?.corrupted || "any");
+      setIncludeOffline(f?.status==="any");
+      setDirty(false);
+    }catch{
+      setResult({error:"Auto search failed."});
+    }finally{
+      setBusy(false);
+    }
+  }
+
+  const chipStyle=(active:boolean)=>({
+    padding:"5px 10px",
+    minWidth:0,
+    fontSize:12,
+    lineHeight:"18px",
+    borderRadius:4,
+    background:active?"#1f4b57":"#162530",
+    color:active?"#8ef0da":"#c4d6e0",
+    border:active?"1px solid #64d5bd":"1px solid #2b4250",
+  });
+
+  const corruptLabel=corrupted==="any"?"Corrupt: Any":corrupted==="false"?"Uncorrupted":"Corrupted";
+  const scopePreview=matchBase||!item.category ? item.base : "Any "+(item.category_label||item.base);
+
+  return <ModalRoot closeModal={closeModal} onCancel={closeModal} bAllowFullSize>
+    <div style={{
+      background:"#0c1720",
+      color:"#edf5fa",
+      padding:"14px 16px",
+      borderRadius:8,
+      borderLeft:"4px solid #64d5bd",
+      minWidth:680,
+      maxWidth:880,
+      boxSizing:"border-box",
+    }}>
+      {/* Header */}
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",gap:12,marginBottom:8}}>
+        <div>
+          <div style={{fontSize:11,letterSpacing:1,color:"#78decc",fontWeight:600}}>
+            POE 2 · {item.rarity.toUpperCase()}
+            {item.name!==item.base ? ` · ${item.base}` : ""}
+            {item.ilvl ? ` · ILVL ${item.ilvl}` : ""}
+            {item.corrupted ? " · CORRUPTED" : ""}
+          </div>
+          <div style={{fontSize:20,fontWeight:700,marginTop:2}}>{item.name}</div>
+        </div>
+        <div style={{textAlign:"right",fontSize:12,color:"#9bb4c4"}}>
+          <div>{league}</div>
+          <div style={{fontSize:11,color:"#64d5bd"}}>D-Pad + A to toggle · B to return to game</div>
+        </div>
+      </div>
+
+      {/* Primary Action Bar */}
+      <Focusable flow-children="row" style={{display:"flex",gap:8,marginBottom:8,flexWrap:"wrap"}}>
+        {isGear && <DialogButtonPrimary
+          disabled={busy}
+          onClick={runManualSearch}
+          style={{
+            padding:"6px 14px",fontSize:13,fontWeight:700,minWidth:180,
+            background:dirty?"#2a7a69":undefined,
+          }}
+        >
+          {busy ? "Searching…" : `Search (${activeIds.length} mod${activeIds.length===1?"":"s"} · ${scopePreview})`}
+        </DialogButtonPrimary>}
+        <DialogButton disabled={busy} onClick={runAutoSearch} style={chipStyle(false)}>Auto</DialogButton>
+        {!!item.mods.length && <DialogButton
+          disabled={busy}
+          onClick={()=>selectAll(activeIds.length!==item.mods.length)}
+          style={chipStyle(false)}
+        >
+          {activeIds.length===item.mods.length?"Clear mods":"All mods"}
+        </DialogButton>}
+        <DialogButton onClick={closeModal} style={chipStyle(false)}>Close (B)</DialogButton>
+      </Focusable>
+
+      {/* Quick Filter Chips */}
+      {isGear && <Focusable flow-children="row" style={{display:"flex",gap:6,marginBottom:10,flexWrap:"wrap"}}>
+        {!!item.mods.length && <DialogButton
+          disabled={busy}
+          onClick={()=>{
+            const idx=PERCENT_STEPS.indexOf(percent);
+            applyPercent(PERCENT_STEPS[(idx+1)%PERCENT_STEPS.length]);
+          }}
+          style={chipStyle(percent>0)}
+        >
+          Min Roll: {percent>0?percent+"%":"Any"}
+        </DialogButton>}
+        {item.category && item.rarity!=="Unique" && <DialogButton
+          disabled={busy}
+          onClick={()=>{setMatchBase(!matchBase);setDirty(true)}}
+          style={chipStyle(matchBase)}
+        >
+          {matchBase?`Base: ${item.base}`:`Class: Any ${item.category_label||"Item"}`}
+        </DialogButton>}
+        {item.ilvl && <DialogButton
+          disabled={busy}
+          onClick={()=>{setUseIlvl(!useIlvl);setDirty(true)}}
+          style={chipStyle(useIlvl)}
+        >
+          {useIlvl?`iLvl ≥ ${item.ilvl}`:`iLvl: Any (${item.ilvl})`}
+        </DialogButton>}
+        <DialogButton
+          disabled={busy}
+          onClick={()=>{
+            const idx=CORRUPTED_STEPS.indexOf(corrupted);
+            setCorrupted(CORRUPTED_STEPS[(idx+1)%CORRUPTED_STEPS.length]);
+            setDirty(true);
+          }}
+          style={chipStyle(corrupted!=="any")}
+        >
+          {corruptLabel}
+        </DialogButton>
+        <DialogButton
+          disabled={busy}
+          onClick={()=>{setIncludeOffline(!includeOffline);setDirty(true)}}
+          style={chipStyle(includeOffline)}
+        >
+          {includeOffline?"Sellers: All":"Sellers: Online"}
+        </DialogButton>
+      </Focusable>}
+
+      {/* Two-Column Content */}
+      <div style={{display:"flex",gap:14,alignItems:"flex-start"}}>
+        {/* Left: Prices & Listings */}
+        <div style={{
+          flex:"0 0 38%",
+          background:"#122431",
+          borderRadius:6,
+          padding:"10px 12px",
+          border:"1px solid #243b49",
+          boxSizing:"border-box",
+        }}>
+          {dirty && <div style={{background:"#3b2f12",color:"#ffd487",padding:"4px 8px",borderRadius:4,fontSize:11,fontWeight:600,marginBottom:8}}>
+            Filters changed — press Search
+          </div>}
+          {result.sample!==undefined && <div style={{background:"#1b3342",padding:"6px 8px",borderRadius:4,marginBottom:8,fontSize:12}}>
+            <b>{result.total==null?"Matches unknown":result.total+(result.total==="1"?" match":" matches")}</b>
+            {result.scope && <span style={{color:"#b0c7d5"}}> · {result.scope}</span>}
+            <div style={{color:result.sample<3?"#ffd487":"#78decc",fontSize:11}}>
+              {result.sample} {result.sample===1?"price":"prices"} used
+              {result.checkedAt ? " · "+result.checkedAt : ""}
+            </div>
+          </div>}
+          {result.error && <div style={{color:"#ffd487",fontSize:13,marginBottom:6}}>{result.error}</div>}
+          {result.quotes?.map(q=><div key={q.name} style={{padding:"6px 0",borderBottom:"1px solid #294150",fontSize:18}}>
+            <Amount coin={q} amount={q.amount} size={26}/>
+            {q.count!==undefined && <div style={{fontSize:12,color:"#a8c0cf",marginTop:2}}>
+              {q.low===q.high?"Ask "+q.low:"Range "+q.low+"–"+q.high} · {q.count} {q.count===1?"listing":"listings"}
+            </div>}
+          </div>)}
+          {!!result.listings?.length && <div style={{marginTop:8}}>
+            <div style={{fontSize:10,letterSpacing:.8,color:"#8fa9ba",marginBottom:4}}>LOWEST LISTINGS</div>
+            <div style={{display:"flex",flexWrap:"wrap",gap:"4px 6px"}}>
+              {result.listings.slice(0,8).map((l,i)=><span key={i} style={{
+                display:"inline-flex",alignItems:"center",gap:4,
+                background:"#1a303e",padding:"3px 6px",borderRadius:4,fontSize:12,color:"#edf5fa"
+              }}>
+                <span>{l.amount}</span>
+                <CoinIcon coin={l} size={16}/>
+                {l.age && <span style={{color:"#8fa9ba",fontSize:11}}>{l.age}</span>}
+              </span>)}
+            </div>
+          </div>}
+          {result.match && <div style={{marginTop:8,fontSize:12,fontWeight:600,color:/Base only|Offline/.test(result.match)?"#ffd487":"#78decc"}}>
+            {result.automatic?"Auto":"Manual"} · {result.match}{(result.attempts||0)>1?" · Step "+result.attempts:""}
+          </div>}
+        </div>
+
+        {/* Right: Full Interactive Mod Checklist */}
+        <div style={{flex:1,minWidth:0,maxHeight:360,overflowY:"auto",paddingRight:4}}>
+          <div style={{display:"flex",justifyContent:"space-between",fontSize:12,color:"#78decc",fontWeight:600,marginBottom:6}}>
+            <span>MODIFIERS ({activeIds.length} / {item.mods.length} ON)</span>
+            <span style={{color:"#8fa9ba",fontWeight:400}}>Tick + adjust min roll</span>
+          </div>
+          {!item.mods.length && <div style={{fontSize:13,color:"#9bb4c4",padding:"8px 0"}}>
+            {item.rarity==="Gem" ? (result.details?.join(" · ") || "Exact gem search") : "No filterable modifiers parsed on this item."}
+          </div>}
+          {item.mods.map((m,i)=>{
+            const isOn=Object.prototype.hasOwnProperty.call(selectedMods,m.id);
+            const curMin=selectedMods[m.id];
+            return <Focusable key={m.id || i} flow-children="row" style={{display:"flex",alignItems:"center",gap:5,marginBottom:5}}>
+              <DialogButton
+                disabled={busy}
+                onClick={()=>toggleMod(m)}
+                style={{
+                  flex:1,
+                  minWidth:0,
+                  textAlign:"left",
+                  padding:"6px 10px",
+                  fontSize:12,
+                  lineHeight:"16px",
+                  borderRadius:4,
+                  background:isOn?"#173945":"#111e27",
+                  color:isOn?"#eef8fc":"#7d95a6",
+                  border:isOn?"1px solid #59ccb4":"1px solid #223542",
+                }}
+              >
+                <span style={{color:isOn?"#64d5bd":"#5a7282",fontWeight:700,marginRight:6}}>{isOn?"☑":"☐"}</span>
+                {modPrefix(m) && <span style={{color:isOn?"#ffd487":"#6d8291",marginRight:4}}>{modPrefix(m)}</span>}
+                <span>{m.label}</span>
+              </DialogButton>
+              {isOn && m.roll!==null && <>
+                <DialogButton
+                  disabled={busy}
+                  onClick={()=>nudgeMod(m,-1)}
+                  style={{width:30,minWidth:30,padding:"6px 0",fontSize:13,fontWeight:700,background:"#162a36",color:"#c7d9e3",border:"1px solid #2b4554"}}
+                >−</DialogButton>
+                <div style={{minWidth:46,textAlign:"center",fontSize:12,fontWeight:700,color:"#78decc"}}>
+                  {curMin!==null && curMin!==undefined ? `≥${curMin}` : "Any"}
+                </div>
+                <DialogButton
+                  disabled={busy}
+                  onClick={()=>nudgeMod(m,1)}
+                  style={{width:30,minWidth:30,padding:"6px 0",fontSize:13,fontWeight:700,background:"#162a36",color:"#c7d9e3",border:"1px solid #2b4554"}}
+                >+</DialogButton>
+              </>}
+            </Focusable>;
+          })}
+          {!!item.unmatched?.length && <div style={{marginTop:8,fontSize:11,color:"#8aa3b4",lineHeight:1.4}}>
+            <div style={{color:"#ffd487"}}>Unmatched lines:</div>
+            {item.unmatched.map((u,i)=><div key={i}>· {u}</div>)}
+          </div>}
+        </div>
+      </div>
+    </div>
+  </ModalRoot>;
+}
+
+function openPriceOverlay(item:Gear,raw:string,league:string,res:Reply){
+  void hideOverlay();
+  if(activeModal){
+    try{activeModal.Close()}catch{}
+    activeModal=null;
+  }
+  activeModal=showModal(
+    <PriceOverlayModal item={item} raw={raw} league={league} initialResult={res}/>,
+    window,
+    {fnOnClose:()=>{activeModal=null}}
+  );
+}
+
 async function triggered(raw:string,message:string){
   if(running)return;
   if(raw){latest=raw;lastQuote=undefined}
@@ -76,19 +516,15 @@ async function triggered(raw:string,message:string){
     const res=await autoPrice(raw,league);
     if(res.quotes?.length || res.sample!==undefined){
       lastQuote={raw,league,result:res};
-      await showQuote(data.item,res,league);
+      if(isInteractiveEnabled() && data.item.rarity!=="Currency"){
+        openPriceOverlay(data.item,raw,league,res);
+      }else{
+        await showQuote(data.item,res,league);
+      }
     }else await show(data.item.name,res.error||"No price available.");
   }catch(e){
     await show("DeckQuote",e instanceof Error?e.message:"Check Decky connection.");
   }finally{running=false}
-}
-function Amount({coin,amount}:{coin:Coin,amount:string}){
-  const color=({ex:"#ffce6b",div:"#d4c4ff",c:"#9cdbff"} as Record<string,string>)[coin.code]||"#78decc";
-  return <span style={{display:"inline-flex",alignItems:"center",gap:6,fontWeight:600}}>
-    {amount}
-    <span style={{display:"inline-block",textAlign:"center",width:26,lineHeight:"26px",borderRadius:"50%",border:"1px solid "+color,color,fontSize:coin.code.length>3?9:12}}>{coin.code}</span>
-    <span style={{fontSize:13}}>({coin.name})</span>
-  </span>
 }
 
 function QuoteView({result,item,dirty}:{result:Reply,item?:Gear,dirty?:boolean}){
@@ -110,16 +546,21 @@ function QuoteView({result,item,dirty}:{result:Reply,item?:Gear,dirty?:boolean})
     {result.error && <div style={{color:"#ffd487",marginTop:4}}>{result.error}</div>}
     {!!quotes?.length && <div style={{fontSize:12,color:"#b0c7d5"}}>{result.source}</div>}
     {quotes?.map(q=><div key={q.name} style={{padding:"7px 0",borderBottom:"1px solid #34505f",fontSize:19}}>
-      <Amount coin={q} amount={q.amount}/>
+      <Amount coin={q} amount={q.amount} size={26}/>
       {q.count!==undefined && <div style={{fontSize:13,color:"#b0c7d5"}}>
         {q.low===q.high?"Ask "+q.low:"Range "+q.low+"–"+q.high} · {q.count} {q.count===1?"listing":"listings"}
       </div>}
     </div>)}
     {!!listings?.length && <div style={{marginTop:7,fontSize:12,color:"#b0c7d5"}}>
       <div style={{fontSize:11,letterSpacing:.5,marginBottom:3,opacity:.85}}>LOWEST LISTINGS</div>
-      <div style={{display:"flex",flexWrap:"wrap",gap:"4px 8px"}}>
-        {listings.slice(0,6).map((l,i)=><span key={i} style={{background:"#1b3240",padding:"2px 6px",borderRadius:3,color:"#e5f1f7"}}>
-          {l.amount} {l.code}{l.age?<span style={{color:"#92aebf"}}> · {l.age}</span>:null}
+      <div style={{display:"flex",flexWrap:"wrap",gap:"4px 6px"}}>
+        {listings.slice(0,6).map((l,i)=><span key={i} style={{
+          display:"inline-flex",alignItems:"center",gap:4,
+          background:"#1b3240",padding:"2px 6px",borderRadius:3,color:"#e5f1f7"
+        }}>
+          <span>{l.amount}</span>
+          <CoinIcon coin={l} size={16}/>
+          {l.age?<span style={{color:"#92aebf"}}>· {l.age}</span>:null}
         </span>)}
       </div>
     </div>}
@@ -194,6 +635,7 @@ function GemLookup({league}:{league:string}){
     </div></Row>
   </>
 }
+
 const cardStyle={background:"#122431",borderLeft:"3px solid #64d5bd",padding:"12px",borderRadius:5,fontSize:14,lineHeight:1.5,overflowWrap:"anywhere" as const};
 
 const PERCENT_OPTIONS=[
@@ -213,6 +655,7 @@ const CORRUPTED_OPTIONS:[string,"any"|"true"|"false"][]=[
 
 function Panel(){
   const [lookup,setLookup]=useState(false);
+  const [interactive,setInteractive]=useState<boolean>(isInteractiveEnabled);
   const visible=useQuickAccessVisible();
   const [status,setStatus]=useState<History>();
   async function refresh(enabled:boolean|null){
@@ -324,10 +767,16 @@ function Panel(){
     : "Search";
 
   return <PanelSection>
+    <Row><ToggleField
+      label="Interactive overlay (F8)"
+      description="Opens PoE Overlay popup with controller focus to tick mods & adjust rolls. B returns to game."
+      checked={interactive}
+      onChange={v=>{setInteractive(v);localStorage.setItem(interactiveKey,String(v))}}
+    /></Row>
     <Row><ToggleField label="Runeshape scan" description="Steam + R1 · Reads new PoE 2 screenshots locally. Prices stay on screen for 15 seconds." checked={!!status?.enabled} onChange={v=>void refresh(v)}/></Row>
     {status?.last && <Row><div style={{fontSize:13,lineHeight:1.6}}>
       <div>{status.last}</div>
-      {status.history.map((r,i)=><div key={i} style={{color:r.best?"#ffd487":"#78decc"}}>{r.stack}× {r.name} · {r.coin?<Amount coin={r.coin} amount={r.price.split(" ")[0]}/>:r.price}</div>)}
+      {status.history.map((r,i)=><div key={i} style={{color:r.best?"#ffd487":"#78decc"}}>{r.stack}× {r.name} · {r.coin?<Amount coin={r.coin} amount={r.price.split(" ")[0]} size={18}/>:r.price}</div>)}
     </div></Row>}
     {!!leagues.length && <Row><DropdownItem label="League" layout="below" disabled={!!busy}
       selectedOption={league} rgOptions={leagues.map(label=>({label,data:label}))}
@@ -346,6 +795,9 @@ function Panel(){
       {busy?<div style={{color:"#ffd487",marginTop:6}}>{busy}</div>:<QuoteView result={result} item={item} dirty={dirty}/>}
       {!item && !busy && <div>Select gear, a gem or currency and press F8. For Runeshape use Steam + R1.</div>}
     </div></Row>
+    {item && data.raw && league && item.rarity!=="Currency" && <Row><ButtonItem layout="below" disabled={!!busy} onClick={()=>openPriceOverlay(item,data.raw!,league,result)}>
+      Open full PoE Overlay
+    </ButtonItem></Row>}
     {isGear && <Row><ButtonItem layout="below" disabled={!!busy} onClick={()=>run(false)}>{searchLabel}</ButtonItem></Row>}
     <Row><ButtonItem layout="below" disabled={!!busy} onClick={()=>run(true)}>Auto price last scan</ButtonItem></Row>
     {!!item?.mods.length && <>
@@ -416,9 +868,10 @@ function Panel(){
       {report.error||report.source}
       {report.rows?.map((line,i)=><div key={i} style={{color:line.endsWith("· OK")?"#78decc":"#ffd487"}}>{line}</div>)}
     </div></Row>}
-    <Row><div style={{fontSize:12,opacity:.8}}>v0.5.0 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
+    <Row><div style={{fontSize:12,opacity:.8}}>v0.6.0 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
   </PanelSection>
 }
+
 export default definePlugin(()=>{
   const handler=addEventListener("scan",triggered);
   const frame=addEventListener("screenshot",screenshot);
@@ -427,6 +880,10 @@ export default definePlugin(()=>{
     onDismount:()=>{
       removeEventListener("scan",handler);removeEventListener("screenshot",frame);
       activeFrame=-1;
+      if(activeModal){
+        try{activeModal.Close()}catch{}
+        activeModal=null;
+      }
     },
     name:"DeckQuote",titleView:<div className={staticClasses.Title}>DeckQuote</div>,
     content:<Panel/>,icon:<FaCoins/>

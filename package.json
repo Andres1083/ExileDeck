@@ -1,6 +1,6 @@
 {
   "name": "deckquote",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "PoE2 Price Checker for Steam Deck - check item prices in Path of Exile 2",
   "type": "module",
   "scripts": {

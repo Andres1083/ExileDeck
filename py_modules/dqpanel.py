@@ -103,7 +103,28 @@ class Panel:
                     txt=txt[:-1]
                 txt+='…'
             label(x-measure(txt,size) if right else x,y,txt,size,col)
-        def badge(x,y,code,r):
+        def badge(x,y,code,r,icon_path=None):
+            if icon_path and os.path.isfile(icon_path):
+                try:
+                    img=bind(c,'cairo_image_surface_create_from_png',P,S)(icon_path.encode())
+                    if img:
+                        try:
+                            iw=bind(c,'cairo_image_surface_get_width',I,P)(img)
+                            ih=bind(c,'cairo_image_surface_get_height',I,P)(img)
+                            if iw>0 and ih>0:
+                                target=r*2.15
+                                s=min(target/iw,target/ih)
+                                bind(c,'cairo_save',None,P)(self.ctx)
+                                bind(c,'cairo_translate',None,P,D,D)(self.ctx,x-iw*s/2,y-ih*s/2)
+                                bind(c,'cairo_scale',None,P,D,D)(self.ctx,s,s)
+                                bind(c,'cairo_set_source_surface',None,P,P,D,D)(self.ctx,img,0,0)
+                                bind(c,'cairo_paint',None,P)(self.ctx)
+                                bind(c,'cairo_restore',None,P)(self.ctx)
+                                return
+                        finally:
+                            bind(c,'cairo_surface_destroy',None,P)(img)
+                except Exception:
+                    pass
             tint={'ex':gold,'div':(.83,.77,1,1),'c':(.61,.86,1,1)}.get(code,cyan)
             for radius,rgba in ((r,tint),(r-1.5,(.08,.12,.16,1))):
                 color(*rgba);arc(x,y,radius,0,6.28319);fill()
@@ -174,7 +195,7 @@ class Panel:
             for row in lines:
                 top+=44
                 fit(start,top+6,row['amount'],22,white,89)
-                badge(start+109,top-2,row['code'],16)
+                badge(start+109,top-2,row['code'],16,row.get('icon_path'))
                 fit(start+133,top+4,'('+row['name']+')',15,white,155)
                 if is_trade:
                     span=f"{row['low']}–{row['high']}" if row['low']!=row['high'] else row['low']
@@ -244,7 +265,7 @@ class Panel:
                 box(x,y,w,34,accent)
                 if r.get('coin'):
                     fit(x+9,y+23,r['price'].split()[0],16,accent,54)
-                    badge(x+79,y+17,r['coin']['code'],14)
+                    badge(x+79,y+17,r['coin']['code'],14,r['coin'].get('icon_path'))
                     fit(x+99,y+22,'('+r['coin']['name']+')',14,white,w-102)
                 else:
                     label(x+9,y+23,r['price'][:14],16,accent)

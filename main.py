@@ -22,7 +22,7 @@ NINJA = "https://poe.ninja/poe2/api/economy/exchange/current/overview?"
 cache = {}
 wait_until = {}
 lock = asyncio.Lock()
-AGENT = "DeckQuote/0.5.0 (Steam Deck; personal use)"
+AGENT = "DeckQuote/0.6.0 (Steam Deck; personal use)"
 INDEX = 'https://poe.ninja/poe2/api/data/index-state'
 
 
@@ -56,7 +56,8 @@ def stage_for(url):
     if url.startswith(NINJA):
         return 'Currency'
     for prefix, label in [('data/leagues','Leagues'),('data/stats','Modifiers'),
-                          ('data/items','Gem catalogue'),('search/','Search'),('fetch/','Listings')]:
+                          ('data/items','Gem catalogue'),('data/static','Icons'),
+                          ('search/','Search'),('fetch/','Listings')]:
         if url.startswith(TRADE+prefix):
             return label
     raise ValueError('Unsupported market address.')
@@ -431,15 +432,124 @@ def gem_filters(item):
     return result
 
 
+POECDN = 'https://web.poecdn.com'
+ICON_URLS = {}
+ICON_FILES = {}
+ICON_DATA = {}
+COMMON_CURRENCIES = ('exalted', 'divine', 'chaos', 'regal', 'alch', 'vaal',
+                     'annul', 'mirror', 'chance', 'transmute', 'augment')
+
 COINS = {'exalted':'ex','divine':'div','chaos':'c','regal':'reg','alch':'alch',
          'chance':'ch','annul':'ann','mirror':'mir','vaal':'v','transmute':'tr',
          'augment':'aug','chaos-orb':'c','exalted-orb':'ex','divine-orb':'div'}
 
 
+def icon_cache_dir():
+    base = os.getenv('DECKY_PLUGIN_RUNTIME_DIR') or '/tmp/deckquote'
+    folder = os.path.join(base, 'icons')
+    os.makedirs(folder, exist_ok=True)
+    return folder
+
+
+def register_icon_url(key, image):
+    if not key or not isinstance(image, str) or not image:
+        return
+    url = image if image.startswith('https://') else POECDN + (image if image.startswith('/') else '/' + image)
+    ICON_URLS[key] = url
+    if key.endswith('-orb'):
+        ICON_URLS.setdefault(key[:-4], url)
+    else:
+        ICON_URLS.setdefault(key + '-orb', url)
+
+
+def load_icon_catalog():
+    if ICON_URLS:
+        return
+    try:
+        groups = request(TRADE + 'data/static', ttl=86400)['result']
+    except ValueError:
+        return
+    for g in groups:
+        if not isinstance(g, dict):
+            continue
+        for e in g.get('entries', []):
+            if isinstance(e, dict) and isinstance(e.get('id'), str) and isinstance(e.get('image'), str):
+                register_icon_url(e['id'], e['image'])
+
+
+def ensure_icon_png(key):
+    import base64
+    if not key:
+        return None
+    if key in ICON_FILES and os.path.isfile(ICON_FILES[key]):
+        return ICON_FILES[key]
+    if key not in ICON_URLS:
+        load_icon_catalog()
+    url = ICON_URLS.get(key)
+    if not url or not url.startswith('https://web.poecdn.com/'):
+        return None
+    safe = re.sub(r'[^a-z0-9_-]', '_', key.lower())[:40]
+    path = os.path.join(icon_cache_dir(), safe + '.png')
+    raw = None
+    if os.path.isfile(path) and 0 < os.path.getsize(path) < 262144:
+        try:
+            with open(path, 'rb') as f:
+                raw = f.read()
+        except OSError:
+            raw = None
+    if not raw or not raw.startswith(b'\x89PNG'):
+        req = Request(url, headers={"User-Agent": AGENT, "Accept": "image/png,image/*;q=0.8"})
+        try:
+            with urlopen(req, timeout=8, context=tls_context()) as resp:
+                raw = resp.read(262144)
+        except (URLError, OSError, HTTPException):
+            env = os.environ.copy()
+            for k in ('LD_LIBRARY_PATH', 'LD_PRELOAD', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CURL_CA_BUNDLE'):
+                env.pop(k, None)
+            try:
+                proc = subprocess.run(
+                    ['/usr/bin/curl', '-q', '--proto', '=https', '--silent', '--max-time', '8',
+                     '--user-agent', AGENT, url],
+                    capture_output=True, timeout=10, env=env
+                )
+                raw = proc.stdout if proc.returncode == 0 else None
+            except (OSError, subprocess.TimeoutExpired):
+                raw = None
+        if not raw or not raw.startswith(b'\x89PNG'):
+            return None
+        try:
+            with open(path, 'wb') as f:
+                f.write(raw)
+        except OSError:
+            return None
+    ICON_FILES[key] = path
+    ICON_DATA[key] = 'data:image/png;base64,' + base64.b64encode(raw).decode('ascii')
+    if key.endswith('-orb'):
+        ICON_FILES.setdefault(key[:-4], path)
+        ICON_DATA.setdefault(key[:-4], ICON_DATA[key])
+    else:
+        ICON_FILES.setdefault(key + '-orb', path)
+        ICON_DATA.setdefault(key + '-orb', ICON_DATA[key])
+    return path
+
+
+def prefetch_common_icons():
+    load_icon_catalog()
+    for key in COMMON_CURRENCIES:
+        ensure_icon_png(key)
+
+
 def coin(key):
     name = {'alch':'Alchemy','annul':'Annulment','augment':'Augmentation',
             'transmute':'Transmutation'}.get(key,key.replace('-',' ').title())
-    return dict(code=COINS.get(key,key[:4]),name=name)
+    out = dict(code=COINS.get(key,key[:4]),name=name)
+    if key in ICON_DATA:
+        out['icon'] = ICON_DATA[key]
+    elif key in ICON_URLS:
+        out['icon'] = ICON_URLS[key]
+    if key in ICON_FILES:
+        out['icon_path'] = ICON_FILES[key]
+    return out
 
 
 def quote_line(currency,amount,values=None):
@@ -1102,6 +1212,9 @@ class Plugin:
             return base64.b64encode(part).decode('ascii')
         return ''
 
+    async def hide_overlay(self):
+        self.hide()
+
     async def show_quote(self,item,result,league):
         if not self.history:
             self.last=''
@@ -1139,11 +1252,12 @@ class Plugin:
     async def _main(self):
         self.watcher=asyncio.create_task(watch())
         self.monitor=asyncio.create_task(monitor(self))
+        self.icons_task=asyncio.create_task(asyncio.to_thread(prefetch_common_icons))
 
     async def _unload(self):
         self.hide()
         self.enabled=False
-        for name in ('watcher','monitor'):
+        for name in ('watcher','monitor','icons_task'):
             task=getattr(self,name,None)
             if task:
                 task.cancel()
