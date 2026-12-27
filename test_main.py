@@ -261,3 +261,95 @@ class QuoteTests(unittest.TestCase):
         self.assertIsNone(main.match_total({}))
         self.assertEqual(main.match_total({'total':40}),'40')
         self.assertEqual(main.match_total({'total':10000}),'10,000')
+
+
+class OverlayTests(unittest.TestCase):
+    @patch('main.request')
+    def test_parse_rich_poe2_rare(self, req):
+        req.return_value = {'result': [
+            {'id': 'implicit', 'entries': [
+                {'id': 'imp_rar', 'text': '#% increased Rarity of Items found'}
+            ]},
+            {'id': 'explicit', 'entries': [
+                {'id': 'exp_life', 'text': '# to maximum Life'},
+                {'id': 'exp_phys', 'text': 'Adds # to # Physical Damage to Attacks'},
+                {'id': 'exp_acc', 'text': '# to Accuracy Rating'},
+                {'id': 'exp_ms', 'text': '#% increased Movement Speed'},
+            ]},
+            {'id': 'rune', 'entries': [
+                {'id': 'rune_fire', 'text': '#% to Fire Resistance'}
+            ]},
+        ]}
+        raw = (
+            "Item Class: Boots\nRarity: Rare\nStorm Stride\nExpert Greaves\n--------\n"
+            "Item Level: 82\n--------\n"
+            "{ Implicit Modifier — Rarity }\n12(6-15)% increased Rarity of Items found (implicit)\n--------\n"
+            "+12% to Fire Resistance (rune)\n--------\n"
+            "{ Prefix Modifier \"Fine\" (Tier: 4) }\n+15(10-20) to Accuracy Rating\n"
+            "{ Prefix Modifier \"Flaring\" (Tier: 1) }\nAdds 10(8-12) to 20(18-24) Physical Damage to Attacks\n"
+            "{ Prefix Modifier \"Vigorous\" (Tier: 2) }\n+100(90-109) to maximum Life\n"
+            "{ Suffix Modifier \"of Speed\" (Tier: 1) }\n35(35-35)% increased Movement Speed\n"
+            "--------\nCorrupted\n"
+        )
+        item = main.parse(raw)
+        self.assertEqual(item['category'], 'armour.boots')
+        self.assertEqual(item['category_label'], 'Boots')
+        self.assertEqual(item['ilvl'], 82)
+        self.assertTrue(item['corrupted'])
+        by_id = {m['id']: m for m in item['mods']}
+        self.assertEqual(by_id['imp_rar']['kind'], 'implicit')
+        self.assertEqual(by_id['rune_fire']['kind'], 'rune')
+        self.assertEqual(by_id['exp_phys']['roll'], 15)
+        self.assertEqual(by_id['exp_phys']['min'], 12)
+        self.assertEqual(by_id['exp_ms']['tier'], 1)
+        self.assertEqual(by_id['exp_life']['tier'], 2)
+
+    @patch('main.leagues', return_value=['Standard'])
+    @patch('main.request')
+    def test_auto_picks_top_priority_mods_and_category(self, req, _):
+        req.side_effect = [
+            {'result': ['1'], 'total': 5, 'id': 'q1'},
+            {'result': [{'listing': {'indexed': '2026-12-27T21:55:00Z', 'price': {'currency': 'exalted', 'amount': 25}}}]}
+        ]
+        item = dict(
+            name='Storm Stride', base='Expert Greaves', rarity='Rare',
+            category='armour.boots', category_label='Boots', ilvl=82,
+            mods=[
+                dict(label='+15 to Accuracy Rating', id='acc', roll=15, min=12, kind='explicit'),
+                dict(label='15% increased Stun Threshold', id='stun', roll=15, min=12, kind='explicit'),
+                dict(label='35% increased Movement Speed', id='ms', roll=35, min=28, kind='explicit'),
+                dict(label='+100 to maximum Life', id='life', roll=100, min=80, kind='explicit'),
+                dict(label='+40% to Fire Resistance', id='fire', roll=40, min=32, kind='explicit'),
+            ],
+        )
+        res = main.price(item, 'Standard', [], auto=True)
+        self.assertEqual(set(res['bounds'].keys()), {'ms', 'life', 'fire'})
+        self.assertEqual(res['scope'], 'Any Boots')
+        sent_q = req.call_args_list[0].args[1]['query']
+        self.assertNotIn('type', sent_q)
+        self.assertEqual(sent_q['filters']['type_filters']['filters']['category'], {'option': 'armour.boots'})
+        self.assertEqual(len(res['listings']), 1)
+        self.assertEqual(res['listings'][0]['amount'], '25')
+
+    @patch('main.leagues', return_value=['Standard'])
+    @patch('main.request')
+    def test_manual_rich_options(self, req, _):
+        req.side_effect = [
+            {'result': ['1'], 'total': 2, 'id': 'q2'},
+            {'result': [{'listing': {'price': {'currency': 'divine', 'amount': 3}}}]}
+        ]
+        item = dict(
+            name='Grim Knot', base='Gold Ring', rarity='Rare',
+            category='accessory.ring', category_label='Ring', ilvl=84,
+            mods=[dict(label='+100 to maximum Life', id='life', roll=100, min=80, kind='explicit')],
+        )
+        opts = dict(mods=['life'], percent=90, match_base=True, use_ilvl=True, corrupted='false', status='any')
+        res = main.price(item, 'Standard', opts, auto=False)
+        self.assertEqual(res['bounds'], {'life': 90})
+        self.assertEqual(res['scope'], 'Gold Ring')
+        sent_q = req.call_args_list[0].args[1]['query']
+        self.assertEqual(sent_q['type'], 'Gold Ring')
+        self.assertEqual(sent_q['status'], {'option': 'any'})
+        self.assertEqual(sent_q['filters']['type_filters']['filters']['ilvl'], {'min': 84})
+        self.assertEqual(sent_q['filters']['misc_filters']['filters']['corrupted'], {'option': 'false'})
+

@@ -113,32 +113,57 @@ class Panel:
             item=card['item']
             res=card['result']
             quotes=res.get('quotes',[])
-            lines=quotes[:4]
+            lines=quotes[:3]
             is_trade='sample' in res
+            bounds=res.get('bounds') or {}
+            mods=item.get('mods') or []
+            listings=res.get('listings') or []
             info=res.get('details',[])
             if item['rarity']=='Gem':
                 info=['  ·  '.join(info)] if info else []
-            if len(quotes)>4:
-                info=info+[f"+ {len(quotes)-4} more currencies in DeckQuote"]
-            x,y,w=24,66,450
-            h=126+len(lines)*45+22*len(info)+(42 if is_trade else 0)
+            if len(quotes)>3:
+                info=info+[f"+ {len(quotes)-3} more currencies in DeckQuote"]
+            ordered_mods=[]
+            if mods:
+                ordered_mods=[m for m in mods if m['id'] in bounds]+[m for m in mods if m['id'] not in bounds]
+                shown_mods=ordered_mods[:7]
+                extra_mods=max(0,len(ordered_mods)-len(shown_mods))
+            else:
+                shown_mods=[]
+                extra_mods=0
+            asks_line=''
+            if is_trade and listings:
+                parts_ask=[f"{l['amount']}{l['code']}"+(f"({l['age']})" if l.get('age') else '') for l in listings[:5]]
+                asks_line='Asks:  '+'  ·  '.join(parts_ask)
+            x,y,w=24,48,492
+            body_rows=len(shown_mods)+(1 if extra_mods else 0)+(1 if shown_mods else 0) if mods else len(info)
+            h=124+len(lines)*44+(24 if asks_line else 0)+23*body_rows+(42 if is_trade else 0)
+            if y+h>786:
+                y=max(12,786-h)
             box(x,y,w,h,cyan)
             start=x+18
             end=x+w-17
             kind=item['rarity'].upper()
             if item['name']!=item['base']:
-                kind+='   /   '+item['base']
-            fit(start,y+23,kind,14,cyan,194)
-            fit(end,y+23,card['league'],13,muted,207,True)
-            fit(start,y+55,item['name'],25,white,w-34)
-            top=y+70
+                kind+='  /  '+item['base']
+            if item.get('ilvl'):
+                kind+=f"  ·  iLvl {item['ilvl']}"
+            if item.get('corrupted'):
+                kind+='  ·  CORRUPT'
+            fit(start,y+23,kind,13,cyan,275)
+            fit(end,y+23,card['league'],13,muted,175,True)
+            fit(start,y+54,item['name'],24,white,w-34)
+            top=y+68
             if is_trade:
                 count=res.get('total')
                 sample=res['sample']
+                scope=res.get('scope')
                 color(.09,.17,.22,1);rect(x+3,top,w-3,35);fill()
                 txt=(count+(' match' if count=='1' else ' matches')) if count else 'Matches unknown'
-                fit(start,top+23,txt,17,white,200)
-                fit(end,top+23,f"{sample} {'price' if sample==1 else 'prices'} used",15,gold if sample<3 else cyan,204,True)
+                if scope:
+                    txt+='  ·  '+scope
+                fit(start,top+23,txt,15,white,295)
+                fit(end,top+23,f"{sample} {'price' if sample==1 else 'prices'} used",14,gold if sample<3 else cyan,155,True)
                 top+=42
             if not lines:
                 label(start,top+16,'No priced listings found',15,gold)
@@ -147,21 +172,55 @@ class Panel:
             if is_trade and lines:
                 fit(end,top+16,'RANGE    /    COUNT',12,muted,198,True)
             for row in lines:
-                top+=45
-                fit(start,top+6,row['amount'],23,white,89)
-                badge(start+109,top-2,row['code'],17)
-                fit(start+134,top+4,'('+row['name']+')',16,white,142)
+                top+=44
+                fit(start,top+6,row['amount'],22,white,89)
+                badge(start+109,top-2,row['code'],16)
+                fit(start+133,top+4,'('+row['name']+')',15,white,155)
                 if is_trade:
                     span=f"{row['low']}–{row['high']}" if row['low']!=row['high'] else row['low']
-                    fit(end,top+4,f"{span}   /   {row['count']}",16,muted,132,True)
-            color(.14,.22,.28,1);rect(start,top+23,w-35,1);fill()
+                    fit(end,top+4,f"{span}   /   {row['count']}",15,muted,145,True)
+            if asks_line:
+                top+=24
+                fit(start,top+4,asks_line,13,muted,w-35)
+            color(.14,.22,.28,1);rect(start,top+19,w-35,1);fill()
             method=res.get('match','poe.ninja')
             if res.get('attempts',1)>1:
-                method+=f"   ·   Step {res['attempts']}"
-            fit(start,top+45,method,15,gold if 'Base only' in method or 'Offline' in method else cyan,w-35)
-            for note in info:
-                top+=22
-                fit(start,top+45,note,15,muted,w-35)
+                method+=f"  ·  Step {res['attempts']}"
+            fit(start,top+41,method,14,gold if 'Base only' in method or 'Offline' in method else cyan,315)
+            if mods:
+                active_n=sum(1 for m in mods if m['id'] in bounds)
+                fit(end,top+41,f"{active_n}/{len(mods)} mods ON",13,cyan if active_n else gold,135,True)
+                dim=(.46,.55,.62,1)
+                for m in shown_mods:
+                    top+=23
+                    active=m['id'] in bounds
+                    bx,by=start,top+30
+                    if active:
+                        color(*cyan);rect(bx,by,11,11);fill()
+                    else:
+                        color(*dim);rect(bx,by,11,11);fill()
+                        color(.02,.06,.1,1);rect(bx+1.5,by+1.5,8,8);fill()
+                    prefix=''
+                    if m.get('kind') and m['kind']!='explicit':
+                        prefix='['+m['kind'][:3].upper()+'] '
+                    elif m.get('tier'):
+                        prefix=f"[T{m['tier']}] "
+                    fit(start+18,top+40,prefix+m['label'],13,white if active else dim,w-115)
+                    if active:
+                        bval=bounds.get(m['id'])
+                        tag=f"≥ {bval}" if bval is not None else "ON"
+                        fit(end,top+40,tag,13,cyan,62,True)
+                    else:
+                        fit(end,top+40,"OFF",12,dim,42,True)
+                if extra_mods:
+                    top+=23
+                    fit(start,top+40,f"+ {extra_mods} more mod{'s' if extra_mods>1 else ''} in DeckQuote",12,muted,w-35)
+                top+=23
+                fit(start,top+40,"Open DeckQuote (… button) to toggle mods & filters",12,muted,w-35)
+            else:
+                for note in info:
+                    top+=23
+                    fit(start,top+40,note,14,muted,w-35)
         elif not rows:
             lines=textwrap.wrap(subtitle,36)[:4]
             x=(width-440)/2

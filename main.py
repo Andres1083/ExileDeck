@@ -11,6 +11,7 @@ import os
 import re
 import time
 from collections import defaultdict
+from datetime import datetime, timezone
 from statistics import median
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
@@ -21,7 +22,7 @@ NINJA = "https://poe.ninja/poe2/api/economy/exchange/current/overview?"
 cache = {}
 wait_until = {}
 lock = asyncio.Lock()
-AGENT = "DeckQuote/0.4.0 (Steam Deck; personal use)"
+AGENT = "DeckQuote/0.5.0 (Steam Deck; personal use)"
 INDEX = 'https://poe.ninja/poe2/api/data/index-state'
 
 
@@ -455,43 +456,221 @@ def match_total(result):
     return f"{total:,}"+('+' if result.get('inexact') else '')
 
 
+CATEGORIES = {
+    'Rings': ('accessory.ring', 'Ring'),
+    'Amulets': ('accessory.amulet', 'Amulet'),
+    'Belts': ('accessory.belt', 'Belt'),
+    'Body Armours': ('armour.chest', 'Body Armour'),
+    'Boots': ('armour.boots', 'Boots'),
+    'Gloves': ('armour.gloves', 'Gloves'),
+    'Helmets': ('armour.helmet', 'Helmet'),
+    'Shields': ('armour.shield', 'Shield'),
+    'Bucklers': ('armour.buckler', 'Buckler'),
+    'Foci': ('armour.focus', 'Focus'),
+    'Quivers': ('armour.quiver', 'Quiver'),
+    'Bows': ('weapon.bow', 'Bow'),
+    'Crossbows': ('weapon.crossbow', 'Crossbow'),
+    'Wands': ('weapon.wand', 'Wand'),
+    'Staves': ('weapon.staff', 'Staff'),
+    'Quarterstaves': ('weapon.warstaff', 'Quarterstaff'),
+    'Sceptres': ('weapon.sceptre', 'Sceptre'),
+    'One Hand Maces': ('weapon.onemace', '1H Mace'),
+    'Two Hand Maces': ('weapon.twomace', '2H Mace'),
+    'One Hand Swords': ('weapon.onesword', '1H Sword'),
+    'Two Hand Swords': ('weapon.twosword', '2H Sword'),
+    'One Hand Axes': ('weapon.oneaxe', '1H Axe'),
+    'Two Hand Axes': ('weapon.twoaxe', '2H Axe'),
+    'Claws': ('weapon.claw', 'Claw'),
+    'Daggers': ('weapon.dagger', 'Dagger'),
+    'Flails': ('weapon.flail', 'Flail'),
+    'Spears': ('weapon.spear', 'Spear'),
+    'Jewels': ('jewel', 'Jewel'),
+    'Waystones': ('map.waystone', 'Waystone'),
+    'Tablets': ('map.tablet', 'Tablet'),
+    'Charms': ('flask', 'Charm'),
+}
+
+MOD_KINDS = ('explicit', 'implicit', 'enchant', 'rune', 'fractured', 'desecrated')
+
+META_LINE = re.compile(
+    r'^(?:Item Class|Rarity|Quality|Item Level|Requirements|Requires|Level|Str|Dex|Int|'
+    r'Sockets|Armour|Evasion Rating|Energy Shield|Spirit|Block chance|Physical Damage|'
+    r'Elemental Damage|Chaos Damage|Critical Hit Chance|Attacks per Second|Weapon Range|'
+    r'Reload Time|Charm Slots|Radius|Waystone Tier|Monster Pack Size|Item Rarity|'
+    r'Corrupted|Unidentified|Mirrored|Split|Note|Grants Skill|Place into|Right click|'
+    r'Can only be equipped|Limited to|Stack Size|Uses|Lasts|Recovers)\b'
+)
+
+
+def calc_min(roll, percent):
+    if roll is None or percent <= 0:
+        return None
+    if roll < 1:
+        return round(roll * percent / 100.0, 2)
+    return max(1, int(roll * percent / 100.0))
+
+
+def relative_time(iso_str):
+    if not isinstance(iso_str, str) or not iso_str:
+        return ''
+    try:
+        dt = datetime.fromisoformat(iso_str.replace('Z', '+00:00'))
+        secs = max(0, int((datetime.now(timezone.utc) - dt).total_seconds()))
+    except ValueError:
+        return ''
+    if secs < 60:
+        return f"{secs}s"
+    if secs < 3600:
+        return f"{secs // 60}m"
+    if secs < 86400:
+        return f"{secs // 3600}h"
+    return f"{secs // 86400}d"
+
+
+def load_stats():
+    groups = request(TRADE + 'data/stats', ttl=86400)['result']
+    by_kind = defaultdict(dict)
+    for g in groups:
+        if not isinstance(g, dict) or g.get('id') not in MOD_KINDS:
+            continue
+        bucket = by_kind[g['id']]
+        for e in g.get('entries', []):
+            if isinstance(e, dict) and e.get('text') and e.get('id') and 'option' not in e:
+                bucket[e['text'].replace('+#', '#')] = e['id']
+    return by_kind
+
+
+def parse_mods(parts, by_kind):
+    mods = []
+    unmatched = []
+    seen_ids = set()
+    for section in parts[1:]:
+        pending_affix = None
+        pending_tier = None
+        for raw_line in section.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            if line.startswith('{'):
+                affix_m = re.search(r'\b(Prefix|Suffix|Implicit|Enchant|Rune|Fractured|Desecrated)\b', line)
+                tier_m = re.search(r'\(Tier:\s*(\d+)\)', line)
+                pending_affix = affix_m[1] if affix_m else None
+                pending_tier = int(tier_m[1]) if tier_m else None
+                continue
+            if META_LINE.match(line):
+                pending_affix = pending_tier = None
+                continue
+            tag_m = re.search(r'\s*\((implicit|enchant|rune|fractured|desecrated|crafted)\)\s*$', line)
+            kind = tag_m[1] if tag_m else 'explicit'
+            if kind == 'crafted':
+                kind = 'explicit'
+            clean = re.sub(r'\s*\((?:implicit|enchant|rune|fractured|desecrated|crafted|augmented|unscalable)\)', '', line).strip()
+            clean = re.sub(r'\([-+]?\d+(?:\.\d+)?[-–][-+]?\d+(?:\.\d+)?\)', '', clean)
+            clean = re.sub(r'\s{2,}', ' ', clean).strip()
+            pattern = re.sub(r'\+?\d+(?:\.\d+)?', '#', clean)
+            search_order = {
+                'implicit': ('implicit',),
+                'enchant': ('enchant',),
+                'rune': ('rune', 'enchant'),
+                'fractured': ('fractured', 'explicit'),
+                'desecrated': ('desecrated', 'explicit'),
+            }.get(kind, ('explicit',))
+            stat_id = None
+            matched_kind = kind
+            for k in search_order:
+                if pattern in by_kind.get(k, {}):
+                    stat_id = by_kind[k][pattern]
+                    matched_kind = k
+                    break
+            hashes = pattern.count('#')
+            if stat_id and hashes <= 2 and not re.search(r'-\d', clean):
+                nums = [float(x) for x in re.findall(r'\d+(?:\.\d+)?', clean)]
+                roll = None
+                if hashes == 1 and len(nums) >= 1:
+                    roll = nums[0]
+                    if roll <= 0:
+                        pending_affix = pending_tier = None
+                        continue
+                elif hashes == 2 and len(nums) >= 2:
+                    roll = round((nums[0] + nums[1]) / 2.0, 1)
+                    if roll <= 0:
+                        pending_affix = pending_tier = None
+                        continue
+                if stat_id not in seen_ids:
+                    seen_ids.add(stat_id)
+                    mod = dict(
+                        label=clean,
+                        id=stat_id,
+                        roll=int(roll) if isinstance(roll, float) and roll.is_integer() else roll,
+                        min=calc_min(roll, 80),
+                        kind=matched_kind,
+                    )
+                    if pending_tier is not None:
+                        mod['tier'] = pending_tier
+                    if pending_affix:
+                        mod['affix'] = pending_affix
+                    mods.append(mod)
+            elif re.search(r'[A-Za-z]', clean) and (re.search(r'\d', clean) or pending_affix) and len(clean) < 120:
+                if len(unmatched) < 8 and not clean.startswith('"'):
+                    unmatched.append(clean)
+            pending_affix = pending_tier = None
+    return mods, unmatched
+
+
 def parse(raw):
     if not valid(raw):
         raise ValueError("No item found. Select an English item and press F8.")
-    parts = re.split(r'\n-{5,}\n',raw.replace('\r','').strip())
+    parts = re.split(r'\n-{5,}\n', raw.replace('\r', '').strip())
     header = parts[0].splitlines()
     rarity = next(line[8:] for line in header if line.startswith('Rarity: '))
-    names = header[header.index('Rarity: '+rarity)+1:]
-    if names and (re.fullmatch(r'Uncut (Skill|Support|Spirit) Gem(?: \(Level \d+\))?',names[-1]) or
-                  re.match(r'Item Class: (?:Skill|Support|Spirit|Meta) Gems?$',header[0])):
-        rarity='Gem'
-    if rarity not in ['Rare','Unique','Normal','Currency','Gem'] or not names or len(names)>2:
+    names = header[header.index('Rarity: ' + rarity) + 1:]
+    item_class = header[0][12:].strip() if header[0].startswith('Item Class: ') else ''
+    if names and (re.fullmatch(r'Uncut (Skill|Support|Spirit) Gem(?: \(Level \d+\))?', names[-1]) or
+                  re.match(r'Item Class: (?:Skill|Support|Spirit|Meta) Gems?$', header[0])):
+        rarity = 'Gem'
+    if rarity not in ['Rare', 'Magic', 'Unique', 'Normal', 'Currency', 'Gem'] or not names or len(names) > 2:
         raise ValueError("Use gear, a gem or currency.")
-    if 'Unidentified' in raw.splitlines() and rarity=='Unique':
+    if 'Unidentified' in raw.splitlines() and rarity == 'Unique':
         raise ValueError("Identify this unique before checking its price.")
-    if any(len(n)>100 or not n.strip() for n in names):
+    if any(len(n) > 100 or not n.strip() for n in names):
         raise ValueError("Invalid item name.")
-    if rarity=='Normal' and names[-1].startswith('Superior '):
-        names[-1]=names[-1][9:]
-    item = dict(name=names[0],base=names[-1],rarity=rarity,mods=[])
-    if rarity=='Gem':
-        item.update(gem_info(raw,names[-1]))
-        item['name']=item['base']
-    if rarity=='Rare':
-        groups = request(TRADE+'data/stats',ttl=86400)['result']
-        stats = {e['text'].replace('+#','#'):e['id'] for g in groups if isinstance(g,dict) and g.get('id')=='explicit'
-                 for e in g.get('entries',[]) if isinstance(e,dict) and e.get('text') and e.get('id') and 'option' not in e}
-        if not stats:
+    if rarity == 'Normal' and names[-1].startswith('Superior '):
+        names[-1] = names[-1][9:]
+    item = dict(name=names[0], base=names[-1], rarity=rarity, mods=[])
+    if item_class in CATEGORIES:
+        item['category'], item['category_label'] = CATEGORIES[item_class]
+    ilvl_m = re.search(r'(?m)^Item Level:\s*(\d+)', raw)
+    if ilvl_m:
+        item['ilvl'] = int(ilvl_m[1])
+    if 'Corrupted' in raw.splitlines():
+        item['corrupted'] = True
+    if rarity == 'Gem':
+        item.update(gem_info(raw, names[-1]))
+        item['name'] = item['base']
+    elif rarity in ('Rare', 'Magic'):
+        by_kind = load_stats()
+        if not by_kind.get('explicit'):
             raise ValueError('Modifiers · No explicit stats returned.')
-        for line in '\n'.join(parts[1:]).splitlines():
-            if line.startswith('{'):
-                continue
-            line = re.sub(r'\([-+]?\d+(?:\.\d+)?[-–][-+]?\d+(?:\.\d+)?\)', '', line)
-            pattern = re.sub(r'\+?\d+(?:\.\d+)?','#',line)
-            if pattern in stats and pattern.count('#')==1 and not re.search(r'-\d',line):
-                value = float(re.search(r'\d+(?:\.\d+)?',line)[0])
-                if value>0 and not any(m['id']==stats[pattern] for m in item['mods']):
-                    item['mods'].append(dict(label=line,id=stats[pattern],roll=value,min=max(1,int(value*.8))))
+        mods, unmatched = parse_mods(parts, by_kind)
+        item['mods'] = mods
+        if unmatched:
+            item['unmatched'] = unmatched
+    elif rarity == 'Unique' and len(parts) > 1:
+        has_mod_lines = any(
+            line.strip() and not line.strip().startswith('{') and not META_LINE.match(line.strip())
+            and not line.strip().startswith('"')
+            for sec in parts[1:] for line in sec.splitlines()
+        )
+        if has_mod_lines:
+            try:
+                by_kind = load_stats()
+                if by_kind.get('explicit'):
+                    mods, unmatched = parse_mods(parts, by_kind)
+                    item['mods'] = mods
+                    if unmatched:
+                        item['unmatched'] = unmatched
+            except ValueError:
+                pass
     return item
 
 
@@ -512,116 +691,264 @@ def currency(name, league):
 
 
 def priority(mod):
-    # Only breaks ties for which of the two original modifiers to retain.
     label = mod['label'].lower()
-    for rank, phrase in enumerate(('level of all', 'movement speed', 'maximum life',
-                                   'attack speed', 'cast speed', 'critical', 'resistance')):
-        if phrase in label:
+    for rank, phrases in enumerate((
+        ('level of all',),
+        ('movement speed',),
+        ('to spirit', 'increased spirit'),
+        ('rarity of items',),
+        ('adds ', 'increased physical damage', 'increased spell damage', 'increased elemental damage', 'as extra '),
+        ('critical',),
+        ('attack speed', 'cast speed'),
+        ('maximum life', 'maximum energy shield', 'maximum mana'),
+        ('resistance',),
+        ('to all attributes', 'to strength', 'to dexterity', 'to intelligence'),
+        ('increased armour', 'increased evasion'),
+    )):
+        if any(phrase in label for phrase in phrases):
             return rank
     return 100
 
 
+def mod_rank(mod):
+    return (priority(mod), mod.get('kind', 'explicit') != 'explicit', mod.get('tier') or 99)
+
+
+def parse_options(selected):
+    if isinstance(selected, dict):
+        mods = selected.get('mods', [])
+        if isinstance(mods, dict):
+            mod_ids = list(mods.keys())
+            custom_mins = mods
+        else:
+            mod_ids = list(mods) if isinstance(mods, (list, tuple, set)) else []
+            custom_mins = None
+        percent = selected.get('percent', 80)
+        if not isinstance(percent, (int, float)) or percent < 0 or percent > 100:
+            percent = 80
+        status = 'any' if selected.get('status') == 'any' else 'available'
+        corrupted = selected.get('corrupted', 'any')
+        if corrupted not in ('any', 'true', 'false'):
+            corrupted = 'any'
+        return dict(
+            mod_ids=mod_ids,
+            custom_mins=custom_mins,
+            percent=int(percent),
+            match_base=selected.get('match_base'),
+            use_ilvl=bool(selected.get('use_ilvl', False)),
+            corrupted=corrupted,
+            status=status,
+        )
+    mod_ids = list(selected) if isinstance(selected, (list, tuple, set)) else []
+    return dict(
+        mod_ids=mod_ids,
+        custom_mins=None,
+        percent=80,
+        match_base=None,
+        use_ilvl=False,
+        corrupted='any',
+        status='available',
+    )
+
+
 def plans(item, selected, auto):
     """Yield distinct queries in order of similarity, never changing league or rarity."""
+    opts = parse_options(selected)
+    is_rare_or_magic = item['rarity'] in ('Rare', 'Magic')
     if auto:
-        mods = item['mods'][:2]
+        if is_rare_or_magic:
+            ranked = sorted(item['mods'], key=mod_rank)
+            mods = ranked[:3]
+        else:
+            mods = []
+        candidates = []
+        if is_rare_or_magic and mods:
+            if len(mods) >= 3:
+                candidates.append((mods, 80, 'available'))
+                candidates.append((mods[:2], 80, 'available'))
+                candidates.append((mods[:1], 60, 'available'))
+            else:
+                candidates.append((mods, 80, 'available'))
+                candidates.append((mods, 60, 'available'))
+                if len(mods) > 1:
+                    candidates.append(([min(mods, key=mod_rank)], 60, 'available'))
+            candidates.append(([], 0, 'available'))
+        else:
+            candidates.append((mods, 80, 'available'))
+            candidates.append((mods, 80, 'any'))
     else:
-        mods = [m for m in item['mods'] if m['id'] in selected]
-    candidates = [(mods,80,'available')]
-    if auto and item['rarity']=='Rare' and mods:
-        candidates.append((mods,60,'available'))
-        if len(mods)>1:
-            candidates.append(([min(mods,key=priority)],60,'available'))
-        candidates.append(([],0,'available'))
-    elif auto:
-        # Uniques retain their identity even if the only offers are offline.
-        candidates.append((mods,80,'any'))
-    seen=set()
-    for chosen,percent,status in candidates:
-        bounds={m['id']:m['min'] if percent==80 else max(1,int(m['roll']*.6))
-                for m in chosen}
-        key=(status,tuple(sorted(bounds.items())))
+        mods = [m for m in item['mods'] if m['id'] in opts['mod_ids']]
+        candidates = [(mods, opts['percent'], opts['status'])]
+
+    seen = set()
+    for chosen, percent, status in candidates:
+        bounds = {}
+        for m in chosen:
+            if not auto and opts['custom_mins'] is not None and m['id'] in opts['custom_mins']:
+                bounds[m['id']] = opts['custom_mins'][m['id']]
+            elif percent == 80 and 'min' in m:
+                bounds[m['id']] = m['min']
+            else:
+                bounds[m['id']] = calc_min(m.get('roll'), percent)
+        if auto:
+            use_base = not (is_rare_or_magic and bounds and item.get('category'))
+        elif opts['match_base'] is not None:
+            use_base = bool(opts['match_base']) or not item.get('category')
+        else:
+            use_base = True
+        use_ilvl = False if auto else (opts['use_ilvl'] and bool(item.get('ilvl')))
+        corrupted = 'any' if auto else opts['corrupted']
+        key = (status, use_base, use_ilvl, corrupted, tuple(sorted((k, v) for k, v in bounds.items())))
         if key in seen:
             continue
         seen.add(key)
-        if item['rarity']=='Rare':
-            match=f"{len(bounds)} mod{'s' if len(bounds)>1 else ''} · {percent}%" if bounds else "Base only"
-        elif item['rarity']=='Gem':
-            match='Same gem'
+        if is_rare_or_magic:
+            if bounds:
+                pct_txt = f" · {percent}%" if percent > 0 else ""
+                match = f"{len(bounds)} mod{'s' if len(bounds) > 1 else ''}{pct_txt}"
+            else:
+                match = "Base only" if use_base else f"Any {item.get('category_label', item['base'])}"
+        elif item['rarity'] == 'Gem':
+            match = 'Same gem'
         else:
-            match='Same unique' if item['rarity']=='Unique' else "Same base"
-        if status=='any':
-            match="Offline possible · "+match
-        yield status,bounds,match
+            if item['rarity'] == 'Unique':
+                match = f"Unique · {len(bounds)} mod{'s' if len(bounds) > 1 else ''}" if bounds else 'Same unique'
+            else:
+                match = "Same base"
+        if status == 'any':
+            match = "Offline possible · " + match
+        step_opts = dict(match_base=use_base, use_ilvl=use_ilvl, corrupted=corrupted, status=status, percent=percent)
+        yield status, bounds, match, step_opts
 
 
-def trade_rows(item, league, status, bounds):
-    filters = [dict(id=stat,value={'min':minimum}) for stat,minimum in bounds.items()]
-    q = dict(status={'option':status},type=item['base'],stats=[dict(type='and',filters=filters)],
-             filters={'type_filters':{'filters':{'rarity':{'option':item['rarity'].lower()}}}})
-    if item['rarity']=='Gem':
-        q['filters']=gem_filters(item)
-    if item['rarity']=='Unique':
-        q['name']=item['name']
-    result = request(TRADE+'search/poe2/'+quote(league,safe=''),dict(query=q,sort={'price':'asc'}),60)
+def trade_rows(item, league, status, bounds, opts=None):
+    opts = opts or {}
+    filters = []
+    for stat, minimum in bounds.items():
+        f = dict(id=stat)
+        if minimum is not None:
+            f['value'] = {'min': minimum}
+        filters.append(f)
+    type_f = {'rarity': {'option': item['rarity'].lower()}}
+    use_base = opts.get('match_base', True) or not item.get('category')
+    q = dict(status={'option': status}, stats=[dict(type='and', filters=filters)])
+    if use_base or item['rarity'] in ('Unique', 'Gem'):
+        q['type'] = item['base']
+    else:
+        type_f['category'] = {'option': item['category']}
+    if opts.get('use_ilvl') and item.get('ilvl'):
+        type_f['ilvl'] = {'min': item['ilvl']}
+    q['filters'] = {'type_filters': {'filters': type_f}}
+    if opts.get('corrupted') in ('true', 'false'):
+        q['filters']['misc_filters'] = {'filters': {'corrupted': {'option': opts['corrupted']}}}
+    if item['rarity'] == 'Gem':
+        q['filters'] = gem_filters(item)
+    if item['rarity'] == 'Unique':
+        q['name'] = item['name']
+    result = request(TRADE + 'search/poe2/' + quote(league, safe=''), dict(query=q, sort={'price': 'asc'}), 60)
     ids = result['result'][:10]
-    summary=dict(total=match_total(result),sample=0,quotes=[],rows=[])
+    summary = dict(total=match_total(result), sample=0, quotes=[], rows=[], listings=[])
     if not ids:
         return summary
-    url = TRADE+'fetch/'+','.join(ids)+'?'+urlencode({'query':result['id'],'realm':'poe2'})
+    url = TRADE + 'fetch/' + ','.join(ids) + '?' + urlencode({'query': result['id'], 'realm': 'poe2'})
     groups = defaultdict(list)
-    for entry in request(url,ttl=60)['result']:
-        if not isinstance(entry,dict) or not isinstance(entry.get('listing'),dict):
+    listings = []
+    for entry in request(url, ttl=60)['result']:
+        if not isinstance(entry, dict) or not isinstance(entry.get('listing'), dict):
             continue
         p = entry['listing'].get('price')
-        if isinstance(p,dict) and p.get('currency') and isinstance(p.get('amount'),(int,float)) and p['amount']>0:
+        if isinstance(p, dict) and p.get('currency') and isinstance(p.get('amount'), (int, float)) and p['amount'] > 0:
             groups[p['currency']].append(p['amount'])
-    summary['sample']=sum(map(len,groups.values()))
-    summary['quotes']=[quote_line(k,median(v),v) for k,v in sorted(groups.items(),key=lambda x:-len(x[1]))]
-    summary['rows']=[f"{median(v):g} {k}  ·  {min(v):g}–{max(v):g}  (n={len(v)})"
-            for k,v in sorted(groups.items(),key=lambda x:-len(x[1]))]
+            if len(listings) < 8:
+                listings.append(dict(
+                    **coin(p['currency']),
+                    amount=f"{p['amount']:,.5g}",
+                    age=relative_time(entry['listing'].get('indexed', '')),
+                ))
+    summary['sample'] = sum(map(len, groups.values()))
+    summary['quotes'] = [quote_line(k, median(v), v) for k, v in sorted(groups.items(), key=lambda x: -len(x[1]))]
+    summary['rows'] = [f"{median(v):g} {k}  ·  {min(v):g}–{max(v):g}  (n={len(v)})"
+                       for k, v in sorted(groups.items(), key=lambda x: -len(x[1]))]
+    summary['listings'] = listings
     return summary
 
 
-def price(item,league,selected,auto=False):
+def format_mod_bound(mod, minimum):
+    if minimum is None:
+        return mod['label']
+    if mod['label'].count('#') == 0 and len(re.findall(r'\d+(?:\.\d+)?', mod['label'])) >= 2 and ' to ' in mod['label'].lower():
+        return f"Avg ≥ {minimum} · {mod['label']}"
+    return 'Min ' + re.sub(r'\d+(?:\.\d+)?', str(minimum), mod['label'], count=1)
+
+
+def price(item, league, selected, auto=False):
     if league not in leagues():
         raise ValueError("Refresh the league list.")
-    if item['rarity']=='Currency':
-        return currency(item['name'],league)
-    for attempt,(status,bounds,match) in enumerate(plans(item,selected,auto),1):
-        summary=trade_rows(item,league,status,bounds)
+    if item['rarity'] == 'Currency':
+        return currency(item['name'], league)
+    for attempt, (status, bounds, match, step_opts) in enumerate(plans(item, selected, auto), 1):
+        summary = trade_rows(item, league, status, bounds, step_opts)
+        scope = item['base'] if (step_opts['match_base'] or not item.get('category')) else f"Any {item.get('category_label', item['base'])}"
         if summary['rows']:
-            details=item.get('details',[])[:]
+            details = item.get('details', [])[:]
             for m in item['mods']:
                 if m['id'] in bounds:
-                    label=re.sub(r'\d+(?:\.\d+)?',str(bounds[m['id']]),m['label'],count=1)
-                    details.append('Min '+label)
-            if item['rarity']=='Unique':
+                    details.append(format_mod_bound(m, bounds[m['id']]))
+            if item['rarity'] == 'Unique' and not bounds:
                 details.append('All rolls and variants')
-            if item['rarity']=='Rare' and not bounds:
+            if item['rarity'] in ('Rare', 'Magic') and not bounds:
                 details.append('Reference only · modifiers ignored')
-            return dict(source="Trade · lowest listings · median",**summary,match=match,details=details,
-                        bounds=bounds,attempts=attempt,automatic=auto)
+            return dict(
+                source="Trade · lowest listings · median",
+                **summary,
+                match=match,
+                details=details,
+                bounds=bounds,
+                attempts=attempt,
+                automatic=auto,
+                scope=scope,
+                filters=step_opts,
+            )
     if auto:
-        return dict(match=match, details=item.get('details',[]),error=f"No priced matches for {item['base']} in {league} after {attempt} searches.",
-                    automatic=True,attempts=attempt,bounds={},total=summary["total"],sample=0)
-    return dict(match=match,error="No priced matches for this selection.",automatic=False,total=summary["total"],sample=0)
+        return dict(
+            match=match,
+            details=item.get('details', []),
+            error=f"No priced matches for {item['base']} in {league} after {attempt} searches.",
+            automatic=True,
+            attempts=attempt,
+            bounds={},
+            total=summary["total"],
+            sample=0,
+            scope=scope,
+            filters=step_opts,
+        )
+    return dict(
+        match=match,
+        error="No priced matches for this selection.",
+        automatic=False,
+        bounds=bounds,
+        total=summary["total"],
+        sample=0,
+        scope=scope,
+        filters=step_opts,
+    )
 
-def run(action,raw,league,selected):
+
+def run(action, raw, league, selected):
     try:
-        if action=='diagnostics':
+        if action == 'diagnostics':
             return diagnostics(league)
-        if action=='leagues':
+        if action == 'leagues':
             return league_info()
-        if action=='gems':
+        if action == 'gems':
             return dict(gems=gem_names())
-        if action=='read':
-            return dict(item=parse(raw),raw=raw)
-        if action in ('auto','price'):
-            return price(parse(raw),league,selected,auto=action=='auto')
+        if action == 'read':
+            return dict(item=parse(raw), raw=raw)
+        if action in ('auto', 'price'):
+            return price(parse(raw), league, selected, auto=action == 'auto')
     except ValueError as e:
-        return dict(error=str(e) if not isinstance(e,json.JSONDecodeError) else 'Invalid market response.')
-    except (OSError,KeyError,TypeError,IndexError,AttributeError,ZeroDivisionError,StopIteration) as e:
+        return dict(error=str(e) if not isinstance(e, json.JSONDecodeError) else 'Invalid market response.')
+    except (OSError, KeyError, TypeError, IndexError, AttributeError, ZeroDivisionError, StopIteration) as e:
         return dict(error=f"{action} · Unexpected data ({type(e).__name__}). Run Test connection.")
     return dict(error='Unknown action.')
 

@@ -4,11 +4,15 @@ import {PanelSection, PanelSectionRow as Row, ButtonItem, DropdownItem, ToggleFi
 import {useEffect,useState} from "react";
 import {FaCoins} from "react-icons/fa";
 
-type Gear={name:string,base:string,rarity:string,mods:{id:string,label:string,min:number}[]};
+type Mod={id:string,label:string,roll:number|null,min:number|null,kind?:string,tier?:number,affix?:string};
+type Gear={name:string,base:string,rarity:string,category?:string,category_label?:string,ilvl?:number,corrupted?:boolean,mods:Mod[],unmatched?:string[]};
 type Coin={code:string,name:string};
 type Quote=Coin & {amount:string,low?:string,high?:string,count?:number};
-type Reply={checkedAt?:string,quotes?:Quote[],total?:string|null,sample?:number,details?:string[],gems?:string[],match?:string,bounds?:Record<string,number>,attempts?:number,automatic?:boolean,warning?:string,error?:string,leagues?:string[],item?:Gear,raw?:string,source?:string,rows?:string[]};
-const query=callable<[string,string,string,string[]],Reply>("query");
+type Listing=Coin & {amount:string,age:string};
+type SearchFilters={match_base:boolean,use_ilvl:boolean,corrupted:"any"|"true"|"false",status:"available"|"any",percent:number};
+type SearchPayload=SearchFilters & {mods:string[]};
+type Reply={checkedAt?:string,quotes?:Quote[],listings?:Listing[],total?:string|null,sample?:number,details?:string[],gems?:string[],match?:string,scope?:string,filters?:SearchFilters,bounds?:Record<string,number|null>,attempts?:number,automatic?:boolean,warning?:string,error?:string,leagues?:string[],item?:Gear,raw?:string,source?:string,rows?:string[]};
+const query=callable<[string,string,string,string[]|SearchPayload],Reply>("query");
 const key="DeckQuote.league";
 type History={enabled:boolean,last:string,history:{name:string,stack:number,price:string,coin?:Coin,best:boolean}[]};
 const showQuote=callable<[Gear,Reply,string],void>("show_quote");
@@ -18,6 +22,19 @@ const chunk=callable<[number,number],string>("chunk");
 const rewards=callable<[number,Awaited<ReturnType<typeof scan>>,string],void>("rewards");
 const modeKey="DeckQuote.runeshape";
 let activeFrame=0;
+
+function calcMin(roll:number|null,percent:number){
+  if(roll===null||percent<=0)return null;
+  if(roll<1)return Math.round(roll*percent)/100;
+  return Math.max(1,Math.floor(roll*percent/100));
+}
+
+function modPrefix(m:Mod){
+  if(m.kind && m.kind!=="explicit")return "["+m.kind.slice(0,3).toUpperCase()+"] ";
+  if(m.tier)return "[T"+m.tier+"] ";
+  return "";
+}
+
 async function screenshot(serial:number,size:number){
   activeFrame=serial;
   try{
@@ -74,15 +91,23 @@ function Amount({coin,amount}:{coin:Coin,amount:string}){
   </span>
 }
 
-function QuoteView({result}:{result:Reply}){
-  const {quotes,total,sample,match}=result;
+function QuoteView({result,item,dirty}:{result:Reply,item?:Gear,dirty?:boolean}){
+  const {quotes,listings,total,sample,match,scope,bounds}=result;
+  const activeCount=item?.mods.length?item.mods.filter(m=>bounds && Object.prototype.hasOwnProperty.call(bounds,m.id)).length:0;
   return <>
+    {dirty && <div style={{background:"#3b2f12",color:"#ffd487",margin:"8px -12px 0",padding:"6px 12px",fontSize:12,fontWeight:600}}>
+      Filters changed — tap Search below to update
+    </div>}
     {sample!==undefined && <div style={{background:"#1e3847",margin:"8px -12px",padding:"7px 12px",fontSize:13}}>
       <b>{total==null?"Matches unknown":total+(total==="1"?" match":" matches")}</b>
-      <span style={{color:sample<3?"#ffd487":"#78decc"}}> · {sample} {sample===1?"price":"prices"} used</span>
+      {scope && <span style={{color:"#b0c7d5"}}> · {scope}</span>}
+      <div style={{color:sample<3?"#ffd487":"#78decc",fontSize:12}}>
+        {sample} {sample===1?"price":"prices"} used
+        {result.checkedAt ? " · "+result.checkedAt : ""}
+      </div>
     </div>}
-    {result.checkedAt && <div style={{fontSize:12,color:"#b0c7d5"}}>Checked at {result.checkedAt}</div>}
-    {result.error && <div style={{color:"#ffd487"}}>{result.error}</div>}
+    {sample===undefined && result.checkedAt && <div style={{fontSize:12,color:"#b0c7d5"}}>Checked at {result.checkedAt}</div>}
+    {result.error && <div style={{color:"#ffd487",marginTop:4}}>{result.error}</div>}
     {!!quotes?.length && <div style={{fontSize:12,color:"#b0c7d5"}}>{result.source}</div>}
     {quotes?.map(q=><div key={q.name} style={{padding:"7px 0",borderBottom:"1px solid #34505f",fontSize:19}}>
       <Amount coin={q} amount={q.amount}/>
@@ -90,10 +115,19 @@ function QuoteView({result}:{result:Reply}){
         {q.low===q.high?"Ask "+q.low:"Range "+q.low+"–"+q.high} · {q.count} {q.count===1?"listing":"listings"}
       </div>}
     </div>)}
-    {match && <div style={{marginTop:6,color:/Base only|Offline/.test(match)?"#ffd487":"#78decc"}}>
-      {result.automatic?"Auto":"Manual"} · {match}{(result.attempts||0)>1?" · Step "+result.attempts:""}
+    {!!listings?.length && <div style={{marginTop:7,fontSize:12,color:"#b0c7d5"}}>
+      <div style={{fontSize:11,letterSpacing:.5,marginBottom:3,opacity:.85}}>LOWEST LISTINGS</div>
+      <div style={{display:"flex",flexWrap:"wrap",gap:"4px 8px"}}>
+        {listings.slice(0,6).map((l,i)=><span key={i} style={{background:"#1b3240",padding:"2px 6px",borderRadius:3,color:"#e5f1f7"}}>
+          {l.amount} {l.code}{l.age?<span style={{color:"#92aebf"}}> · {l.age}</span>:null}
+        </span>)}
+      </div>
     </div>}
-    {result.details?.map((line,i)=><div key={i} style={{fontSize:13,color:"#c7d9e3"}}>{line}</div>)}
+    {match && <div style={{marginTop:8,fontSize:13,color:/Base only|Offline/.test(match)?"#ffd487":"#78decc",fontWeight:600}}>
+      {result.automatic?"Auto":"Manual"} · {match}{(result.attempts||0)>1?" · Step "+result.attempts:""}
+      {item?.mods.length?` · ${activeCount}/${item.mods.length} mods`:""}
+    </div>}
+    {result.details?.map((line,i)=><div key={i} style={{fontSize:12,color:"#c7d9e3"}}>✓ {line}</div>)}
   </>
 }
 
@@ -162,6 +196,21 @@ function GemLookup({league}:{league:string}){
 }
 const cardStyle={background:"#122431",borderLeft:"3px solid #64d5bd",padding:"12px",borderRadius:5,fontSize:14,lineHeight:1.5,overflowWrap:"anywhere" as const};
 
+const PERCENT_OPTIONS=[
+  {label:"100% (Exact roll)",data:100},
+  {label:"90%",data:90},
+  {label:"80% (Default)",data:80},
+  {label:"70%",data:70},
+  {label:"60%",data:60},
+  {label:"Any roll (0%)",data:0},
+];
+
+const CORRUPTED_OPTIONS:[string,"any"|"true"|"false"][]=[
+  ["Any","any"],
+  ["Uncorrupted only","false"],
+  ["Corrupted only","true"],
+];
+
 function Panel(){
   const [lookup,setLookup]=useState(false);
   const visible=useQuickAccessVisible();
@@ -176,10 +225,29 @@ function Panel(){
   const [data,setData]=useState<Reply>({});
   const [result,setResult]=useState<Reply>({});
   const [filters,setFilters]=useState<string[]>([]);
+  const [percent,setPercent]=useState<number>(80);
+  const [matchBase,setMatchBase]=useState<boolean>(false);
+  const [useIlvl,setUseIlvl]=useState<boolean>(false);
+  const [corrupted,setCorrupted]=useState<"any"|"true"|"false">("any");
+  const [includeOffline,setIncludeOffline]=useState<boolean>(false);
+  const [dirty,setDirty]=useState<boolean>(false);
   const [busy,setBusy]=useState("");
   const [warning,setWarning]=useState("");
   const [report,setReport]=useState<Reply>();
   const item=data.item;
+  const isGear=!!item && item.rarity!=="Currency" && item.rarity!=="Gem";
+
+  function syncFromQuote(quote:Reply,gear?:Gear){
+    setFilters(Object.keys(quote.bounds||{}));
+    const f=quote.filters;
+    setPercent(f?.percent && f.percent>0 ? f.percent : 80);
+    setMatchBase(f ? f.match_base : !gear?.category);
+    setUseIlvl(Boolean(f?.use_ilvl));
+    setCorrupted(f?.corrupted || "any");
+    setIncludeOffline(f?.status==="any");
+    setDirty(false);
+  }
+
   async function diagnose(){
     if(busy)return;
     setBusy("Testing market services…");setReport(undefined);
@@ -194,13 +262,28 @@ function Panel(){
     }catch{setReport({error:"Decky backend unreachable."})}
     finally{setBusy("")}
   }
-  async function check(raw:string,l:string,ids:string[]){
+  async function check(raw:string,l:string){
     setBusy("Checking market…");
-    setResult(await query("price",raw,l,ids));
+    const payload:SearchPayload={
+      mods:filters,
+      percent,
+      match_base:matchBase,
+      use_ilvl:useIlvl,
+      corrupted,
+      status:includeOffline?"any":"available",
+    };
+    const quote=await query("price",raw,l,payload);
+    quote.checkedAt=new Date().toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit"});
+    if(raw===latest && (quote.quotes?.length || quote.sample!==undefined)){
+      lastQuote={raw,league:l,result:quote};
+    }
+    setResult(quote);
+    setDirty(false);
   }
   async function run(read:boolean,reuse=false){
     if(busy)return;
-    setBusy("Loading…"); setResult({});setReport(undefined);
+    setBusy("Loading…"); setReport(undefined);
+    if(read)setResult({});
     try{
       let l=league;
       if(!l||read){
@@ -211,8 +294,8 @@ function Panel(){
         l=list.includes(saved)?saved:list[0];
         setLeague(l);setLeagues(list);setWarning(res.warning||"");
       }
-      if(!read){await check(data.raw!,l,filters);return}
-      setData({});setFilters([]);
+      if(!read){await check(data.raw!,l);return}
+      setData({});setFilters([]);setDirty(false);
       const raw=latest;
       if(!raw)return;
       const res=await query("read",raw,l,[]);
@@ -222,7 +305,7 @@ function Panel(){
       const quote=reuse && lastQuote?.raw===raw && lastQuote.league===l
         ?lastQuote.result:await autoPrice(raw,l);
       if(raw===latest)lastQuote=quote.quotes?.length || quote.sample!==undefined?{raw,league:l,result:quote}:undefined;
-      setFilters(Object.keys(quote.bounds||{}));
+      syncFromQuote(quote,res.item);
       setResult(quote);
     }catch{setResult({error:"Decky connection failed. Reopen the panel."})}
     finally{setBusy("")}
@@ -233,6 +316,13 @@ function Panel(){
     const tick=setInterval(()=>void refresh(null),2000);
     return ()=>clearInterval(tick);
   },[visible]);
+
+  const searchLabel=isGear
+    ? (filters.length
+        ? `Search · ${filters.length} mod${filters.length===1?"":"s"} (${percent>0?percent+"%":"any"})`
+        : `Search · ${matchBase||!item?.category?item?.base:"Any "+item?.category_label}`)
+    : "Search";
+
   return <PanelSection>
     <Row><ToggleField label="Runeshape scan" description="Steam + R1 · Reads new PoE 2 screenshots locally. Prices stay on screen for 15 seconds." checked={!!status?.enabled} onChange={v=>void refresh(v)}/></Row>
     {status?.last && <Row><div style={{fontSize:13,lineHeight:1.6}}>
@@ -241,31 +331,92 @@ function Panel(){
     </div></Row>}
     {!!leagues.length && <Row><DropdownItem label="League" layout="below" disabled={!!busy}
       selectedOption={league} rgOptions={leagues.map(label=>({label,data:label}))}
-      onChange={({data:l})=>{localStorage.setItem(key,l);setLeague(l);setResult({})}}/></Row>}
+      onChange={({data:l})=>{localStorage.setItem(key,l);setLeague(l);setResult({});setDirty(false)}}/></Row>}
     {!!league && <Row><ToggleField label="Gem lookup" description="Search by name without scanning an item." checked={lookup} onChange={setLookup}/></Row>}
     {lookup && league?<GemLookup key={league} league={league}/>:<>
     <Row><div style={cardStyle}>
       {warning && <div style={{color:"#ffd487",fontSize:12}}>{warning}</div>}
-      <div style={{color:"#78decc",letterSpacing:1,fontSize:11}}>POE 2 · {item?.rarity.toUpperCase()||"PRICE CHECK"}</div>
+      <div style={{color:"#78decc",letterSpacing:1,fontSize:11}}>
+        POE 2 · {item?.rarity.toUpperCase()||"PRICE CHECK"}
+        {item?.ilvl?` · ILVL ${item.ilvl}`:""}
+        {item?.corrupted?" · CORRUPTED":""}
+      </div>
       {item && <div style={{fontSize:18,fontWeight:600}}>{item.name}</div>}
-      {item && item.name!==item.base && <div>{item.base}</div>}
-      {busy?<div style={{color:"#ffd487"}}>{busy}</div>:<QuoteView result={result}/>}
+      {item && item.name!==item.base && <div style={{fontSize:13,color:"#b0c7d5"}}>{item.base}</div>}
+      {busy?<div style={{color:"#ffd487",marginTop:6}}>{busy}</div>:<QuoteView result={result} item={item} dirty={dirty}/>}
       {!item && !busy && <div>Select gear, a gem or currency and press F8. For Runeshape use Steam + R1.</div>}
     </div></Row>
+    {isGear && <Row><ButtonItem layout="below" disabled={!!busy} onClick={()=>run(false)}>{searchLabel}</ButtonItem></Row>}
     <Row><ButtonItem layout="below" disabled={!!busy} onClick={()=>run(true)}>Auto price last scan</ButtonItem></Row>
-    {!!item?.mods.length && <Row><ButtonItem layout="below" disabled={!!busy} onClick={()=>run(false)}>Manual search · 80%</ButtonItem></Row>}
-    {!!item?.mods.length && <Row><div>Optional filters</div></Row>}
-    {item?.mods.map((m,i)=><Row key={i}><ToggleField label={m.label} description={result.bounds?.[m.id]!==undefined?"Matched minimum "+result.bounds[m.id]:"Manual minimum "+m.min}
-      checked={filters.includes(m.id)} disabled={!!busy} onChange={v=>{
-        setFilters(v?[...filters,m.id]:filters.filter(id=>id!==m.id));setResult({})
-      }}/></Row>)}
+    {!!item?.mods.length && <>
+      <Row><div style={{display:"flex",justifyContent:"space-between",alignItems:"center",width:"100%",fontSize:13,color:"#78decc",fontWeight:600}}>
+        <span>Modifiers ({filters.length} / {item.mods.length} ON)</span>
+        <span style={{fontSize:11,color:"#b0c7d5",fontWeight:400}}>Toggle to filter</span>
+      </div></Row>
+      <Row><ButtonItem layout="below" disabled={!!busy} onClick={()=>{
+        const allOn=filters.length===item.mods.length;
+        setFilters(allOn?[]:item.mods.map(m=>m.id));
+        setDirty(true);
+      }}>{filters.length===item.mods.length?"Clear all mods":"Select all mods"}</ButtonItem></Row>
+      {item.mods.map((m,i)=>{
+        const checked=filters.includes(m.id);
+        const searched=result.bounds && Object.prototype.hasOwnProperty.call(result.bounds,m.id);
+        const searchedVal=searched ? result.bounds![m.id] : undefined;
+        const previewMin=calcMin(m.roll,percent);
+        const desc=checked
+          ? (m.roll!==null
+              ? `ON · Roll ${m.roll} → Search ≥ ${previewMin ?? "any"}` + (searched && !dirty ? ` (used ≥ ${searchedVal ?? "any"})` : "")
+              : "ON · Mod present")
+          : (m.roll!==null ? `OFF · Roll ${m.roll} (ignored)` : "OFF · Ignored");
+        return <Row key={m.id || i}><ToggleField
+          label={modPrefix(m)+m.label}
+          description={desc}
+          checked={checked}
+          disabled={!!busy}
+          onChange={v=>{
+            setFilters(v?[...filters,m.id]:filters.filter(id=>id!==m.id));
+            setDirty(true);
+          }}/></Row>
+      })}
+    </>}
+    {isGear && <>
+      <Row><div style={{fontSize:13,color:"#78decc",fontWeight:600}}>Search options</div></Row>
+      {!!item?.mods.length && <Row><DropdownItem label="Minimum roll %" layout="below" disabled={!!busy}
+        selectedOption={percent} rgOptions={PERCENT_OPTIONS}
+        onChange={({data:p})=>{setPercent(p);setDirty(true)}}/></Row>}
+      {item?.category && item.rarity!=="Unique" && <Row><ToggleField
+        label={`Exact base (${item.base})`}
+        description={matchBase?`Searching ${item.base} only`:`Searching any ${item.category_label||"item in class"}`}
+        checked={matchBase}
+        disabled={!!busy}
+        onChange={v=>{setMatchBase(v);setDirty(true)}}/></Row>}
+      {item?.ilvl && <Row><ToggleField
+        label={`Min Item Level (${item.ilvl}+)`}
+        description={useIlvl?`Only items with iLvl ≥ ${item.ilvl}`:"Any item level"}
+        checked={useIlvl}
+        disabled={!!busy}
+        onChange={v=>{setUseIlvl(v);setDirty(true)}}/></Row>}
+      <Row><DropdownItem label="Corrupted" layout="below" disabled={!!busy}
+        selectedOption={corrupted} rgOptions={CORRUPTED_OPTIONS.map(([label,data])=>({label,data}))}
+        onChange={({data:c})=>{setCorrupted(c);setDirty(true)}}/></Row>
+      <Row><ToggleField
+        label="Include offline sellers"
+        description={includeOffline?"Showing online & offline listings":"Online / instant buyout only"}
+        checked={includeOffline}
+        disabled={!!busy}
+        onChange={v=>{setIncludeOffline(v);setDirty(true)}}/></Row>
+    </>}
+    {!!item?.unmatched?.length && <Row><div style={{fontSize:12,color:"#92aebf",lineHeight:1.4,overflowWrap:"anywhere"}}>
+      <div style={{color:"#ffd487",marginBottom:2}}>Unmatched lines (not in Trade filter):</div>
+      {item.unmatched.map((u,i)=><div key={i}>· {u}</div>)}
+    </div></Row>}
     </>}
     <Row><ButtonItem layout="below" disabled={!!busy} onClick={diagnose}>Test connection</ButtonItem></Row>
     {report && <Row><div style={{fontSize:14,lineHeight:1.6,overflowWrap:"anywhere"}}>
       {report.error||report.source}
       {report.rows?.map((line,i)=><div key={i} style={{color:line.endsWith("· OK")?"#78decc":"#ffd487"}}>{line}</div>)}
     </div></Row>}
-    <Row><div style={{fontSize:12,opacity:.8}}>v0.4.0 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
+    <Row><div style={{fontSize:12,opacity:.8}}>v0.5.0 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
   </PanelSection>
 }
 export default definePlugin(()=>{
