@@ -22,7 +22,7 @@ NINJA = "https://poe.ninja/poe2/api/economy/exchange/current/overview?"
 cache = {}
 wait_until = {}
 lock = asyncio.Lock()
-AGENT = "ExileDeck/0.9.8 (Steam Deck; personal use)"
+AGENT = "ExileDeck/1.0.0 (Steam Deck; personal use)"
 INDEX = 'https://poe.ninja/poe2/api/data/index-state'
 
 
@@ -413,7 +413,6 @@ HOTKEYS = {
 }
 active_hotkey = 'F9'
 active_rune_hotkey = 'F10'
-active_ss_hotkey = 'F11'
 
 
 def _clean_env():
@@ -591,60 +590,8 @@ def capture_frame(display_name=None):
     return b''
 
 
-def upload_screenshot_temp(path):
-    """Upload screenshot to 24h temporary Litterbox host (zero token required) and return short URL."""
-    env = _clean_env()
-    try:
-        proc = subprocess.run(
-            ['/usr/bin/curl', '-q', '--proto', '=https', '--silent', '--max-time', '15',
-             '--user-agent', AGENT,
-             '-F', 'reqtype=fileupload',
-             '-F', 'time=24h',
-             '-F', f'fileToUpload=@{path}',
-             'https://litterbox.catbox.moe/resources/internals/api.php'],
-            capture_output=True, timeout=18, env=env
-        )
-        out = proc.stdout.decode('utf-8', errors='replace').strip()
-        if proc.returncode == 0 and out.startswith('https://'):
-            return dict(ok=True, url=out)
-        return dict(ok=False, error='Temp upload failed')
-    except (OSError, subprocess.TimeoutExpired):
-        return dict(ok=False, error='Temp upload timed out')
-
-
-def save_screenshot():
-    """Capture the full composited Gamescope screen (game + overlay) to ~/Pictures/ExileDeck/ and get a 24h link."""
-    from pathlib import Path
-    data = capture_pipewire('png')
-    ext = 'png'
-    if not data:
-        data = capture_pipewire('jpg')
-        ext = 'jpg'
-    if not data:
-        data = capture_frame()
-        ext = 'bmp' if data.startswith(b'BM') else 'jpg'
-    if not data:
-        return dict(ok=False, error='Screen capture unavailable on this session.')
-    home = Path(os.getenv('DECKY_USER_HOME') or ('/home/deck' if os.path.isdir('/home/deck') else str(Path.home())))
-    folder = home / 'Pictures' / 'ExileDeck'
-    try:
-        folder.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-        out = folder / f'exiledeck_{stamp}.{ext}'
-        out.write_bytes(data)
-        res = dict(ok=True, path=str(out), name=out.name)
-    except OSError as e:
-        return dict(ok=False, error=f'Cannot save screenshot: {e}')
-    up = upload_screenshot_temp(str(out))
-    if up.get('ok'):
-        res['url'] = up['url']
-    else:
-        res['upload_error'] = up.get('error', '')
-    return res
-
-
 class Hotkey:
-    """Observe configured item (F9), Runeshape (F10), and screenshot (F11) hotkeys on one XWayland display."""
+    """Observe configured item (F9) and Runeshape (F10) hotkeys on one XWayland display."""
     def __init__(self, name):
         import ctypes as c
         self.name = name
@@ -665,13 +612,10 @@ class Hotkey:
             raise OSError("No X display")
         self.bound_name=''
         self.bound_rune=''
-        self.bound_ss=''
         self.keys=[0,0,0,0]
         self.rune_key=0
-        self.ss_key=0
         self.down=False
         self.rune_down=False
-        self.ss_down=False
         self.sync_key()
 
     def sync_key(self):
@@ -685,11 +629,6 @@ class Hotkey:
             self.rune_key=self.x.XKeysymToKeycode(self.d,sym) if sym else 0
             self.bound_rune=active_rune_hotkey
             self.rune_down=False
-        if self.bound_ss!=active_ss_hotkey:
-            sym=HOTKEYS.get(active_ss_hotkey)
-            self.ss_key=self.x.XKeysymToKeycode(self.d,sym) if sym else 0
-            self.bound_ss=active_ss_hotkey
-            self.ss_down=False
 
     def focused(self):
         c=self.c
@@ -714,11 +653,6 @@ class Hotkey:
         rdown=held(self.rune_key)
         redge=rdown and not self.rune_down
         self.rune_down=rdown
-        sdown=held(self.ss_key)
-        sedge=sdown and not self.ss_down
-        self.ss_down=sdown
-        if sedge and self.ss_key and self.ss_key not in (self.keys[0], self.rune_key) and not any(map(held,self.keys[1:])):
-            return 'ss'
         if edge and all(self.keys) and not any(map(held,self.keys[1:])) and self.focused():
             return 'item'
         if redge and self.rune_key and self.rune_key!=self.keys[0] and not any(map(held,self.keys[1:])) and self.focused():
@@ -785,7 +719,6 @@ async def watch(plugin):
     import decky
     displays={}
     retry=0
-    last_ss=0.0
     try:
         while True:
             if time.monotonic()>=retry:
@@ -798,12 +731,6 @@ async def watch(plugin):
                             continue
             for screen in displays.values():
                 hit=screen.poll()
-                if hit=='ss':
-                    now=time.monotonic()
-                    if now-last_ss>1.2:
-                        last_ss=now
-                        await plugin.take_screenshot()
-                    break
                 if hit=='item':
                     try:
                         raw=await asyncio.to_thread(screen.scan)
@@ -1878,23 +1805,6 @@ class Plugin:
         if isinstance(key,str) and (key in HOTKEYS or key=='Off'):
             active_rune_hotkey=key
         return active_rune_hotkey
-
-    async def set_ss_hotkey(self,key):
-        global active_ss_hotkey
-        if isinstance(key,str) and (key in HOTKEYS or key=='Off'):
-            active_ss_hotkey=key
-        return active_ss_hotkey
-
-    async def take_screenshot(self):
-        res=await asyncio.to_thread(save_screenshot)
-        if res.get('ok'):
-            if res.get('url'):
-                self.last='SS link (24h): '+res['url']
-            else:
-                self.last='Saved SS: ~/Pictures/ExileDeck/'+res['name']
-        else:
-            self.last=res.get('error','Screenshot failed.')
-        return res
 
     async def query(self,action,raw,league,selected):
         if not ICON_DATA and time.monotonic()-_last_icon_try>30:

@@ -41,14 +41,10 @@ type Reply={checkedAt?:string,quotes?:Quote[],listings?:Listing[],total?:string|
 const query=callable<[string,string,string,string[]|SearchPayload],Reply>("query");
 const setHotkeyBackend=callable<[string],string>("set_hotkey");
 const setRuneHotkeyBackend=callable<[string],string>("set_rune_hotkey");
-const setSsHotkeyBackend=callable<[string],string>("set_ss_hotkey");
-const takeScreenshot=callable<[],{ok:boolean,path?:string,name?:string,url?:string,error?:string}>("take_screenshot");
 const key="ExileDeck.league";
 const modeKey="ExileDeck.runeshape";
-const interactiveKey="ExileDeck.interactive";
 const hotkeyKey="ExileDeck.hotkey";
 const runeHotkeyKey="ExileDeck.runeHotkey";
-const ssHotkeyKey="ExileDeck.ssHotkey";
 type History={enabled:boolean,last:string,history:{name:string,stack:number,price:string,coin?:Coin,best:boolean}[]};
 const showQuote=callable<[Gear,Reply,string],void>("show_quote");
 const hideOverlay=callable<[],void>("hide_overlay");
@@ -76,15 +72,6 @@ const RUNE_HOTKEY_OPTIONS=[
   {label:"Off",data:"Off"},
 ];
 
-const SS_HOTKEY_OPTIONS=[
-  {label:"F11 (Default)",data:"F11"},
-  {label:"F7",data:"F7"},
-  {label:"F6",data:"F6"},
-  {label:"F8",data:"F8"},
-  {label:"F10",data:"F10"},
-  {label:"Off",data:"Off"},
-];
-
 let activeFrame=0;
 let activeModal:{Close:()=>void}|null=null;
 
@@ -100,16 +87,6 @@ function getHotkey(){
 function getRuneHotkey(){
   const saved=localStorage.getItem(runeHotkeyKey)||"F10";
   return RUNE_HOTKEY_OPTIONS.some(o=>o.data===saved)?saved:"F10";
-}
-
-function getSsHotkey(){
-  const saved=localStorage.getItem(ssHotkeyKey)||"F11";
-  return SS_HOTKEY_OPTIONS.some(o=>o.data===saved)?saved:"F11";
-}
-
-function isInteractiveEnabled(){
-  const v=localStorage.getItem(interactiveKey) ?? localStorage.getItem("DeckQuote.interactive");
-  return v!=="false";
 }
 
 function calcMin(roll:number|null,percent:number){
@@ -238,25 +215,7 @@ function PriceOverlayModal({
     return init;
   });
   const [dirty,setDirty]=useState(false);
-  const [ssNote,setSsNote]=useState("");
-  const [ssUrl,setSsUrl]=useState("");
   const [inspectIdx,setInspectIdx]=useState<number|null>(null);
-
-  async function snapScreen(){
-    setSsNote("Saving…");
-    try{
-      const r=await takeScreenshot();
-      if(r.ok && r.url){
-        setSsNote("Link ✓");
-        setSsUrl(r.url.replace(/^https:\/\//,""));
-      }else{
-        setSsNote(r.ok?"Saved ✓":"SS failed");
-      }
-    }catch{
-      setSsNote("SS failed");
-    }
-    setTimeout(()=>setSsNote(""),2500);
-  }
 
   const activeIds=Object.keys(selectedMods);
   const isGear=item.rarity!=="Currency" && item.rarity!=="Gem";
@@ -462,9 +421,7 @@ function PriceOverlayModal({
         >
           {activeIds.length===item.mods.length?"None":"All"}
         </DialogButton>}
-        <DialogButton className="exiledeck-btn exiledeck-chip" onClick={snapScreen} style={chipStyle(Boolean(ssNote))}>{ssNote || "📷"}</DialogButton>
         <DialogButton className="exiledeck-btn exiledeck-chip" onClick={closeModal} style={chipStyle(false)}>✕ B</DialogButton>
-        {ssUrl && <span style={{fontSize:11,color:"#ffce6b",alignSelf:"center",marginLeft:4,fontWeight:600}}>{ssUrl}</span>}
       </Focusable>
 
       {/* Compact Filter Chips */}
@@ -850,7 +807,6 @@ const CORRUPTED_OPTIONS:[string,"any"|"true"|"false"][]=[
 function Panel(){
   const [lookup,setLookup]=useState(false);
   const [hotkey,setHotkey]=useState<string>(getHotkey);
-  const [ssHotkey,setSsHotkey]=useState<string>(getSsHotkey);
   const visible=useQuickAccessVisible();
   const [status,setStatus]=useState<History>();
   async function refresh(enabled:boolean|null){
@@ -974,18 +930,6 @@ function Panel(){
         void setHotkeyBackend(hk);
       }}
     /></Row>
-    <Row><DropdownItem
-      label="Screenshot hotkey (with overlay)"
-      layout="below"
-      disabled={!!busy}
-      selectedOption={ssHotkey}
-      rgOptions={SS_HOTKEY_OPTIONS}
-      onChange={({data:sk})=>{
-        setSsHotkey(sk);
-        localStorage.setItem(ssHotkeyKey,sk);
-        void setSsHotkeyBackend(sk);
-      }}
-    /></Row>
     {status?.last && <Row><div style={{fontSize:13,lineHeight:1.6}}>
       <div>{status.last}</div>
       {status.history.map((r,i)=><div key={i} style={{color:r.best?"#ffd487":"#78decc"}}>{r.stack}× {r.name} · {r.coin?<Amount coin={r.coin} amount={r.price.split(" ")[0]} size={18}/>:r.price}</div>)}
@@ -1080,7 +1024,7 @@ function Panel(){
       {report.error||report.source}
       {report.rows?.map((line,i)=><div key={i} style={{color:line.endsWith("· OK")?"#78decc":"#ffd487"}}>{line}</div>)}
     </div></Row>}
-    <Row><div style={{fontSize:12,opacity:.8}}>v0.9.8 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
+    <Row><div style={{fontSize:12,opacity:.8}}>v1.0.0 · Asking prices only. Trade estimates use up to 10 low listings. Check the league and filters before selling.</div></Row>
   </PanelSection>
 }
 
@@ -1090,7 +1034,6 @@ export default definePlugin(()=>{
   void settings(getStored(modeKey,"DeckQuote.runeshape")==="true");
   void setHotkeyBackend(getHotkey());
   void setRuneHotkeyBackend(getRuneHotkey());
-  void setSsHotkeyBackend(getSsHotkey());
   return {
     onDismount:()=>{
       removeEventListener("scan",handler);removeEventListener("screenshot",frame);
