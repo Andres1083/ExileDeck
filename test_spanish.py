@@ -1,0 +1,73 @@
+import unittest
+from unittest.mock import patch
+
+import main
+
+
+def stats(rows):
+    return [{'id': 'explicit', 'entries': [{'id': i, 'text': t} for i, t in rows]}]
+
+
+ES = stats([('explicit.a', '+#% a la resistencia al hielo'), ('explicit.b', '+# a la [Accuracy|precisión]'),
+            ('explicit.c', 'Agrega de # a # de daño físico a los ataques'),
+            ('explicit.d', 'Evasión y escudo de energía aumentados un #%')])
+EN = stats([('explicit.a', '+#% to Cold Resistance'), ('explicit.b', '+# to Accuracy Rating'),
+            ('explicit.c', 'Adds # to # Physical Damage to Attacks'),
+            ('explicit.d', '#% increased Evasion and Energy Shield')])
+
+
+def items(ring):
+    return [{'id': 'accessory', 'entries': [{'type': ring}]}]
+
+
+def fake_request(url, body=None, ttl=300):
+    es = url.startswith(main.spanish.ES_TRADE)
+    if url.endswith('data/stats'):
+        return {'result': ES if es else EN}
+    return {'result': items('Anillo inconcluso' if es else 'Unfinished Ring')}
+
+
+RING = """Clase de objeto: Anillos
+Rareza: Raro
+Sujeción de tormenta
+Anillo inconcluso
+--------
+Requiere: Nivel 56
+--------
+Nivel de objeto: 80
+--------
++428 a la precisión
++36% a la resistencia al hielo
+Agrega de 11 a 18 de daño físico a los ataques
+--------
+Corrupto"""
+
+
+class SpanishTests(unittest.TestCase):
+    @patch('main.save_last_item')
+    @patch('main.request', fake_request)
+    def test_rare_ring(self, _):
+        item = main.parse(RING)
+        self.assertEqual((item['rarity'], item['base'], item['ilvl']), ('Rare', 'Unfinished Ring', 80))
+        self.assertTrue(item['corrupted'])
+        self.assertEqual({m['id']: m['roll'] for m in item['mods']},
+                         {'explicit.a': 36, 'explicit.b': 428, 'explicit.c': 14.5})
+
+    @patch('main.save_last_item')
+    @patch('main.request', fake_request)
+    def test_unknown_base_searches_by_category(self, _):
+        item = main.parse(RING.replace('Anillo inconcluso', 'Anillo raruno'))
+        self.assertTrue(item['base_unknown'])
+        self.assertEqual(item['category'], 'accessory.ring')
+
+    def test_properties(self):
+        raw = 'Rareza: Raro\nA\nB\n--------\nCalidad (mods. de vida): +20%\nEvasión: 449\nEscudo de energía: 137'
+        out, _ = main.spanish.translate(raw, {}, {}, {}, {})
+        self.assertEqual(main.parse_properties(out), {'quality': 20, 'ev': 449, 'es': 137})
+
+    def test_spanish_is_accepted(self):
+        self.assertTrue(main.valid(RING))
+
+
+if __name__ == '__main__':
+    unittest.main()

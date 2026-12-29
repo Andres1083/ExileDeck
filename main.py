@@ -17,6 +17,9 @@ from statistics import median
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
+import sys
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'py_modules'))
+import spanish
 
 TRADE = "https://www.pathofexile.com/api/trade2/"
 NINJA = "https://poe.ninja/poe2/api/economy/exchange/current/overview?"
@@ -61,6 +64,9 @@ def stage_for(url):
                           ('data/items','Gem catalogue'),('data/static','Icons'),
                           ('search/','Search'),('fetch/','Listings')]:
         if url.startswith(TRADE+prefix):
+            return label
+    for prefix, label in [('data/stats','Modifiers ES'),('data/items','Items ES'),('data/static','Icons ES')]:
+        if url.startswith(spanish.ES_TRADE+prefix):
             return label
     raise ValueError('Unsupported market address.')
 
@@ -197,7 +203,7 @@ def update_ggg_limits(label, headers):
 
 
 def _disk_cache_path(label, url):
-    if label not in ('Leagues', 'Modifiers', 'Gem catalogue', 'Icons'):
+    if label not in ('Leagues', 'Modifiers', 'Gem catalogue', 'Icons', 'Modifiers ES', 'Items ES', 'Icons ES'):
         return None
     safe = re.sub(r'[^a-z0-9_-]', '_', label.lower())
     folder = os.path.join(_runtime_dir(), 'cache')
@@ -945,7 +951,35 @@ async def watch(plugin):
 
 
 def valid(raw):
-    return len(raw) < 16000 and bool(re.match(r'^(Item Class: [^\n]+\n)?Rarity: ',raw))
+    return len(raw) < 16000 and (bool(re.match(r'^(Item Class: [^\n]+\n)?Rarity: ',raw))
+                                 or spanish.is_spanish(raw))
+
+
+def save_last_item(raw):
+    """Keep the last Spanish item text so wording that fails to translate can be fixed."""
+    try:
+        os.makedirs(_runtime_dir(), exist_ok=True)
+        with open(os.path.join(_runtime_dir(), 'ultimo_item.txt'), 'w', encoding='utf-8') as f:
+            f.write(raw)
+    except OSError:
+        pass
+
+
+def translate_item(raw):
+    save_last_item(raw)
+
+    def both(path):
+        return [request(base + path, ttl=86400)['result'] for base in (spanish.ES_TRADE, TRADE)]
+
+    table = spanish.stat_table(*both('data/stats'))
+    bases, uniques = spanish.names(*both('data/items'))
+    currencies = {}
+    if re.search(r'(?im)^Rareza: (objeto monetario|moneda)', raw):
+        es_static, en_static = both('data/static')
+        english = {e.get('id'): e.get('text') for g in en_static for e in g.get('entries', [])}
+        currencies = {spanish.fold(e['text']): english[e.get('id')] for g in es_static
+                      for e in g.get('entries', []) if e.get('text') and english.get(e.get('id'))}
+    return spanish.translate(raw, table, bases, uniques, currencies)
 
 
 def gem_names():
@@ -1668,6 +1702,9 @@ def property_filters(item, raw, item_class):
 def parse(raw):
     if not valid(raw):
         raise ValueError(f"No item found. Select an English item and press {active_hotkey}.")
+    info = {}
+    if spanish.is_spanish(raw):
+        raw, info = translate_item(raw)
     parts = re.split(r'\n-{5,}\n', raw.replace('\r', '').strip())
     header = parts[0].splitlines()
     rarity = next(line[8:] for line in header if line.startswith('Rarity: '))
@@ -1689,6 +1726,11 @@ def parse(raw):
     if rarity == 'Normal' and names[-1].startswith('Superior '):
         names[-1] = names[-1][9:]
     item = dict(name=names[0], base=names[-1], rarity=rarity, mods=[])
+    if not info.get('base_known', True):
+        if rarity not in ('Rare', 'Magic') or item_class not in CATEGORIES:
+            raise ValueError("No encontré el nombre en inglés de este item.")
+        item['base_unknown'] = True
+        item['base'] = info['original_names'][-1]
     if socketable:
         item['socketable'] = True
     if item_class in CATEGORIES:
@@ -2086,7 +2128,7 @@ def trade_rows(item, league, status, bounds, opts=None):
             f['value'] = {'min': minimum}
         filters.append(f)
     type_f = {'rarity': {'option': item['rarity'].lower()}}
-    use_base = opts.get('match_base', True) or not item.get('category')
+    use_base = (opts.get('match_base', True) and not item.get('base_unknown')) or not item.get('category')
     q = dict(status={'option': status}, stats=[dict(type='and', filters=filters)])
     if use_base or item['rarity'] in ('Unique', 'Gem'):
         q['type'] = item['base']
