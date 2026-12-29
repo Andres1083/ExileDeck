@@ -702,3 +702,77 @@ class HotkeyToggleTests(unittest.TestCase):
         self.assertTrue(main.overlay_open(p))
         self.assertFalse(asyncio.run(p.set_overlay_open(False)))
         self.assertFalse(main.overlay_open(p))
+
+
+def _overview(primary='divine', rates=None, items=(), lines=()):
+    return {'core': {'primary': primary, 'rates': rates if rates is not None else {'exalted': 400, 'chaos': 20}},
+            'items': [{'id': i, 'name': n} for i, n in items], 'lines': list(lines)}
+
+
+class SocketablePriceTests(unittest.TestCase):
+    RUNE = "Item Class: Augment\nRarity: Currency\nLesser Iron Rune\n--------\nStack Size: 1/10\n--------\n"
+
+    def test_rune_parsed_as_socketable_currency(self):
+        item = main.parse(self.RUNE)
+        self.assertEqual(item['rarity'], 'Currency')
+        self.assertTrue(item['socketable'])
+        self.assertEqual(item['name'], 'Lesser Iron Rune')
+        normal = main.parse(self.RUNE.replace('Rarity: Currency', 'Rarity: Normal'))
+        self.assertEqual(normal['rarity'], 'Currency')
+
+    def test_rune_uses_ninja_runes_category(self):
+        calls = []
+        def fake(url, body=None, ttl=300):
+            calls.append(url)
+            if 'type=Currency' in url:
+                return _overview(items=[('exalted', 'Exalted Orb')])
+            if 'type=Runes' in url:
+                return _overview(items=[('lesser-iron-rune', 'Lesser Iron Rune')],
+                                 lines=[{'id': 'lesser-iron-rune', 'primaryValue': 0.005}])
+            raise AssertionError(url)
+        with patch('main.request', side_effect=fake), patch('main.leagues', return_value=['Standard']):
+            res = main.price(main.parse(self.RUNE), 'Standard', [])
+        self.assertEqual(res['source'], 'poe.ninja · per unit')
+        amounts = {q['name']: q['amount'] for q in res['quotes']}
+        self.assertEqual(amounts['Exalted'], '2')
+        self.assertTrue(any('type=Runes' in u for u in calls))
+        self.assertFalse(any('search/' in u for u in calls))
+
+    def test_soul_core_found_in_soulcores_category(self):
+        def fake(url, body=None, ttl=300):
+            if 'type=SoulCores' in url:
+                return _overview(items=[('soul-core-of-tacati', 'Soul Core of Tacati')],
+                                 lines=[{'id': 'soul-core-of-tacati', 'primaryValue': 0.5}])
+            return _overview(items=[])
+        raw = "Item Class: Augment\nRarity: Currency\nSoul Core of Tacati\n--------\nStack Size: 1/10\n"
+        with patch('main.request', side_effect=fake), patch('main.leagues', return_value=['Standard']):
+            res = main.price(main.parse(raw), 'Standard', [])
+        self.assertEqual({q['name']: q['amount'] for q in res['quotes']}['Exalted'], '200')
+
+    def test_rune_falls_back_to_trade_by_name(self):
+        bodies = []
+        def fake(url, body=None, ttl=300):
+            if 'poe.ninja' in url:
+                return _overview(items=[])
+            if 'search/poe2/' in url:
+                bodies.append(body)
+                return {'id': 'q', 'result': ['a', 'b'], 'total': 2}
+            if 'fetch/' in url:
+                return {'result': [{'listing': {'price': {'amount': 3, 'currency': 'exalted'}}},
+                                   {'listing': {'price': {'amount': 5, 'currency': 'exalted'}}}]}
+            raise AssertionError(url)
+        with patch('main.request', side_effect=fake), patch('main.leagues', return_value=['Standard']):
+            res = main.price(main.parse(self.RUNE), 'Standard', [])
+        self.assertEqual(bodies[0]['query']['type'], 'Lesser Iron Rune')
+        self.assertEqual(res['quotes'][0]['amount'], '4')
+
+    def test_plain_currency_unchanged(self):
+        calls = []
+        def fake(url, body=None, ttl=300):
+            calls.append(url)
+            return _overview(items=[('chaos', 'Chaos Orb')])
+        with patch('main.request', side_effect=fake), patch('main.leagues', return_value=['Standard']):
+            res = main.price(main.parse('Item Class: Stackable Currency\nRarity: Currency\nChaos Orb\n--------\nStack Size: 1/20\n'), 'Standard', [])
+        self.assertEqual(len(calls), 1)
+        self.assertIn('type=Currency', calls[0])
+        self.assertEqual(res['source'], 'poe.ninja · per unit')

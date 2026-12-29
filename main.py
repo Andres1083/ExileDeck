@@ -1641,6 +1641,10 @@ def parse(raw):
     if names and (re.fullmatch(r'Uncut (Skill|Support|Spirit) Gem(?: \(Level \d+\))?', names[-1]) or
                   re.match(r'Item Class: (?:Skill|Support|Spirit|Meta) Gems?$', header[0])):
         rarity = 'Gem'
+    # Socketables (runes, soul cores, idols) are "Item Class: Augment"; price them like currency.
+    socketable = item_class == 'Augment'
+    if socketable and rarity in ('Normal', 'Currency'):
+        rarity = 'Currency'
     if rarity not in ['Rare', 'Magic', 'Unique', 'Normal', 'Currency', 'Gem'] or not names or len(names) > 2:
         raise ValueError("Use gear, a gem or currency.")
     if 'Unidentified' in raw.splitlines() and rarity == 'Unique':
@@ -1650,6 +1654,8 @@ def parse(raw):
     if rarity == 'Normal' and names[-1].startswith('Superior '):
         names[-1] = names[-1][9:]
     item = dict(name=names[0], base=names[-1], rarity=rarity, mods=[])
+    if socketable:
+        item['socketable'] = True
     if item_class in CATEGORIES:
         item['category'], item['category_label'] = CATEGORIES[item_class]
     ilvl_m = re.search(r'(?m)^Item Level:\s*(\d+)', raw)
@@ -1692,20 +1698,82 @@ def parse(raw):
     return item
 
 
-def currency(name, league):
-    data = request(NINJA+urlencode(dict(league=league,type='Currency'),quote_via=quote))
-    core = data['core']
+# poe.ninja PoE2 exchange categories that list socketables (verified against the live API).
+SOCKETABLE_CATEGORIES = ('Runes', 'SoulCores', 'Idols')
+
+
+def _ninja_overview(league, category):
+    return request(NINJA+urlencode(dict(league=league,type=category),quote_via=quote))
+
+
+def _ninja_quote(data, name):
+    '''Return (ident, value in primary currency, rates) for an item name, or None.'''
+    core = data.get('core') or {}
     if not isinstance(core.get('rates'),dict) or not core.get('primary'):
-        raise ValueError("Currency · Missing exchange rates for this league.")
+        return None
     ident = next((x.get('id') for x in (data.get('items') or [])+(core.get('items') or [])
                   if isinstance(x,dict) and x.get('name')==name),None)
+    if not ident:
+        return None
     rates = {**core['rates'],core['primary']:1}
     rates = {k:v for k,v in rates.items() if isinstance(v,(int,float)) and v>0}
     value = 1/rates[ident] if ident in rates else next(
-        (x.get('primaryValue') for x in data.get('lines') or [] if isinstance(x,dict) and ident and x.get('id')==ident),None)
-    if not value:
-        raise ValueError("No poe.ninja currency quote for this item and league.")
-    return dict(source="poe.ninja · per unit",quotes=[quote_line(k,value*r) for k,r in rates.items() if k!=ident],rows=[f"{value*r:,.5g} {k}" for k,r in rates.items() if k!=ident])
+        (x.get('primaryValue') for x in data.get('lines') or [] if isinstance(x,dict) and x.get('id')==ident),None)
+    if not isinstance(value,(int,float)) or value <= 0:
+        return None
+    return ident, value, rates
+
+
+def _quote_result(ident, value, rates, source):
+    return dict(source=source,quotes=[quote_line(k,value*r) for k,r in rates.items() if k!=ident],rows=[f"{value*r:,.5g} {k}" for k,r in rates.items() if k!=ident])
+
+
+def trade_name_quote(name, league):
+    '''Fallback: lowest online trade listings for an item searched by its base type name.'''
+    q = dict(status={'option':'available'}, type=name, stats=[dict(type='and', filters=[])])
+    result = request(TRADE + 'search/poe2/' + quote(league, safe=''), dict(query=q, sort={'price': 'asc'}), 180)
+    ids = (result.get('result') or [])[:10]
+    if not ids:
+        return None
+    url = TRADE + 'fetch/' + ','.join(ids) + '?' + urlencode({'query': result['id'], 'realm': 'poe2'})
+    groups = defaultdict(list)
+    for entry in request(url, ttl=180).get('result') or []:
+        p = (entry or {}).get('listing', {}).get('price') if isinstance(entry, dict) else None
+        if isinstance(p, dict) and p.get('currency') and isinstance(p.get('amount'), (int, float)) and p['amount'] > 0:
+            groups[p['currency']].append(p['amount'])
+    if not groups:
+        return None
+    return dict(source="Trade · lowest listings · median",
+                quotes=[quote_line(k, median(v), v) for k, v in sorted(groups.items(), key=lambda x: -len(x[1]))],
+                rows=[f"{median(v):g} {k}  ·  {min(v):g}–{max(v):g}  (n={len(v)})" for k, v in sorted(groups.items(), key=lambda x: -len(x[1]))],
+                total=match_total(result), sample=sum(map(len, groups.values())))
+
+
+def currency(name, league, socketable=False):
+    categories = ('Currency',) + (SOCKETABLE_CATEGORIES if socketable else ())
+    saw_rates = False
+    for category in categories:
+        try:
+            data = _ninja_overview(league, category)
+        except (ValueError, KeyError, TypeError):
+            continue
+        core = data.get('core') if isinstance(data, dict) else None
+        if isinstance(core, dict) and isinstance(core.get('rates'), dict) and core.get('primary'):
+            saw_rates = True
+        found = _ninja_quote(data, name) if isinstance(data, dict) else None
+        if found:
+            return _quote_result(*found, "poe.ninja · per unit")
+    if socketable:
+        try:
+            fallback = trade_name_quote(name, league)
+        except (ValueError, KeyError, TypeError):
+            fallback = None
+        if fallback:
+            return fallback
+        raise ValueError("No poe.ninja or trade quote for this rune and league.")
+    if not saw_rates:
+        raise ValueError("Currency · Missing exchange rates for this league.")
+    raise ValueError("No poe.ninja currency quote for this item and league.")
 
 
 def priority(mod):
@@ -2059,7 +2127,7 @@ def price(item, league, selected, auto=False):
     if league not in leagues():
         raise ValueError("Refresh the league list.")
     if item['rarity'] == 'Currency':
-        return currency(item['name'], league)
+        return currency(item['name'], league, bool(item.get('socketable')))
     for attempt, (status, bounds, match, step_opts) in enumerate(plans(item, selected, auto), 1):
         summary = trade_rows(item, league, status, bounds, step_opts)
         scope = item['base'] if (step_opts['match_base'] or not item.get('category')) else f"Any {item.get('category_label', item['base'])}"
