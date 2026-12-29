@@ -72,7 +72,7 @@ jobs:
           pr = os.environ['PR_NUMBER']
           run_number = os.environ['GITHUB_RUN_NUMBER']
           version = f'{base}-beta.{pr}.{run_number}'
-          tag = f'v{base}-beta.pr{pr}.{run_number}'
+          tag = f'v{version}'
 
           meta['version'] = version
           Path('package.json').write_text(json.dumps(meta, indent=2, ensure_ascii=False) + '\n')
@@ -107,6 +107,7 @@ jobs:
           server = e['GITHUB_SERVER_URL']
           download = f'{server}/{repo}/releases/download/{tag}/{zipname}'
           page = f'{server}/{repo}/releases/tag/{tag}'
+          beta_repo = 'skonuksal/DE-Test'
 
           def run(*args, input=None):
               return subprocess.check_output(args, input=input, text=True)
@@ -151,11 +152,9 @@ jobs:
           body = (
               f'{marker}\n'
               f'**Beta build:** [{tag}]({page}) · commit [{sha[:7]}]({server}/{repo}/commit/{sha})\n\n'
-              f'**Download ZIP:** {download}\n\n'
-              '**Install:** Decky → **Settings** (gear icon) → **Developer** → '
-              '**Install Plugin from URL**: paste the ZIP URL into **URL**, select **Install**, '
-              'then **Continue** (and **Overwrite** if already installed). '
-              'If **Developer** is hidden, enable **General → Developer mode** first.'
+              f'**Install via DeckyHub (recommended):** track [`{beta_repo}`]({server}/{beta_repo}) '
+              f'in DeckyHub — new betas sync there as **Latest** within ~15 minutes (installing replaces the stable `ExileDeck` copy on your Deck).\n\n'
+              f'**Direct ZIP:** {download}'
           )
           comments = [json.loads(line) for line in run(
               'gh', 'api', '--paginate', f'repos/{repo}/issues/{pr}/comments?per_page=100',
@@ -169,5 +168,5 @@ jobs:
               api('POST', f'repos/{repo}/issues/{pr}/comments', {'body': body})
 
           with open(e['GITHUB_STEP_SUMMARY'], 'a') as f:
-              f.write(f'[Download {zipname}]({download}) · [Pre-release]({page})\n')
+              f.write(f'[Download {zipname}]({download}) · [Pre-release]({page}) · [DE-Test]({server}/{beta_repo})\n')
           PY
