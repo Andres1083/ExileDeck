@@ -1,10 +1,7 @@
 name: Package ExileDeck
 on:
   push:
-    tags:
-      - 'v*'
-      - '!v*-*'
-      - '!v*+*'
+    tags: ['v*']
 permissions:
   contents: write
 jobs:
