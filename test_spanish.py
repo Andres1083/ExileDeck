@@ -82,6 +82,14 @@ class SpanishTests(unittest.TestCase):
                          'Penetrate 60% Resistance')
         self.assertEqual(main.spanish.translate_mod('Recupera vida — Valor fijo', table), 'Recovers Life')
 
+    @patch('main.save_last_item')
+    @patch('main.request', fake_request)
+    def test_waystone(self, _):
+        raw = ('Clase de objeto: Piedras guía\nRareza: Raro\nElección manchada\nPiedra guía (grado 15)\n'
+               '--------\nRareza de objetos: +53%')
+        item = main.parse(raw)
+        self.assertEqual((item['base'], item['category']), ('Waystone (Tier 15)', 'map.waystone'))
+
     def test_spanish_is_accepted(self):
         self.assertTrue(main.valid(RING))
 

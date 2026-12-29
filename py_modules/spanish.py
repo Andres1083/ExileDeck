@@ -159,6 +159,9 @@ def names(spanish_items, english_items):
 
 def find_base(line, bases):
     value = fold(line)
+    waystone = re.search(r'piedra (?:guia|de ruta) \((?:grado|nivel) (\d+)\)', value)
+    if waystone:
+        return f'Waystone (Tier {waystone[1]})'
     if value in bases:
         return bases[value]
     # Magic items carry affixes around the base name: take the longest base inside the line.
