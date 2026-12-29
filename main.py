@@ -656,11 +656,21 @@ class Hotkey:
         rdown=held(self.rune_key)
         redge=rdown and not self.rune_down
         self.rune_down=rdown
-        if edge and all(self.keys) and not any(map(held,self.keys[1:])) and self.focused():
+        if edge and all(self.keys) and not any(map(held,self.keys[1:])):
             return 'item'
-        if redge and self.rune_key and self.rune_key!=self.keys[0] and not any(map(held,self.keys[1:])) and self.focused():
+        if redge and self.rune_key and self.rune_key!=self.keys[0] and not any(map(held,self.keys[1:])):
             return 'rune'
         return None
+
+    def sync_edges(self):
+        """Record which hotkeys are held without reporting a press (used after a polling gap)."""
+        self.sync_key()
+        buf=(self.c.c_ubyte*32)()
+        self.x.XQueryKeymap(self.d,buf)
+        def held(k):
+            return bool(k and (buf[k//8] & (1<<(k%8))))
+        self.down=held(self.keys[0])
+        self.rune_down=held(self.rune_key)
 
     def scan(self):
         # Wait for an ownership event, without sampling clipboard contents.
@@ -731,6 +741,22 @@ class Hotkey:
             pass
 
 
+def overlay_open(plugin):
+    """True while the price-check modal (reported by the frontend) or a backend overlay panel is shown."""
+    return bool(getattr(plugin, 'modal_open', False) or getattr(plugin, 'panel', None))
+
+
+def hotkey_action(hit, is_overlay_open, game_focused):
+    """Decide what a hotkey press does: close an open overlay, start a scan, or nothing."""
+    if not hit:
+        return None
+    if is_overlay_open:
+        return 'close'
+    if game_focused:
+        return hit
+    return None
+
+
 def poe2_running():
     """Lightweight /proc scan so the hotkey watcher stays idle when PoE 2 is closed."""
     if not os.path.isdir('/proc'):
@@ -788,6 +814,7 @@ async def watch(plugin):
     next_proc_check=0.0
     next_focus_check=0.0
     focused_now=False
+    polling=False
     stop=getattr(plugin,'_stop',None)
 
     async def wait_step(sec):
@@ -834,20 +861,44 @@ async def watch(plugin):
             if now>=next_focus_check:
                 focused_now=any(screen.focused() for screen in displays.values())
                 next_focus_check=now+(1.0 if focused_now else 0.5)
-            if not focused_now:
+            is_open=overlay_open(plugin)
+            if not focused_now and not is_open:
+                polling=False
                 if await wait_step(0.5):
                     break
                 continue
+            if not polling:
+                # Coming back from a gap: note held keys so a held key is not seen as a new press.
+                polling=True
+                for screen in displays.values():
+                    try:
+                        screen.sync_edges()
+                    except (OSError,AttributeError):
+                        pass
+                if await wait_step(0.06):
+                    break
+                continue
             for screen in displays.values():
-                hit=screen.poll()
-                if hit=='item':
+                try:
+                    hit=screen.poll()
+                    game_focused=screen.focused() if hit else False
+                except (OSError,AttributeError):
+                    continue
+                action=hotkey_action(hit, overlay_open(plugin), game_focused)
+                if action=='close':
+                    # Toggle: close whatever overlay is open, no copy/scan and no warning.
+                    plugin.modal_open=False
+                    plugin.hide()
+                    await decky.emit("close_overlay")
+                    break
+                if action=='item':
                     try:
                         raw=await asyncio.to_thread(screen.scan)
                     except (OSError,AttributeError):
                         raw=""
                     await decky.emit("scan",raw,f"No item copied. Press {active_rune_hotkey} for Runeshape.")
                     break
-                if hit=='rune':
+                if action=='rune':
                     await plugin.scan_runeshape(screen.name)
                     break
             if await wait_step(0.06):
@@ -1167,6 +1218,50 @@ def calc_min(roll, percent):
     return max(1, int(roll * percent / 100.0))
 
 
+def _int_if_whole(v):
+    return int(v) if float(v).is_integer() else v
+
+
+def round_half_up(x):
+    return int(math.floor(x + 0.5))
+
+
+def scaled_range(lo, hi, scale_pct):
+    """Scale an 'X to Y' mod by a percentage; integers, >= 0, X <= Y."""
+    a = max(0, round_half_up(lo * scale_pct / 100.0))
+    b = max(0, round_half_up(hi * scale_pct / 100.0))
+    return (a, b) if a <= b else (b, a)
+
+
+def range_query_min(lo, hi, scale_pct):
+    """Trade min (average) for the shown 'X to Y' minimum; floored so the shown range is never excluded."""
+    if scale_pct is None or scale_pct <= 0:
+        return None
+    a, b = scaled_range(lo, hi, scale_pct)
+    if a <= 0 and b <= 0:
+        return None
+    return math.floor((a + b) / 2.0 + 1e-9)
+
+
+def range_scale_for_min(lo, hi, minimum, percent=80):
+    """Recover the scale the UI used for a searched average minimum."""
+    if minimum is None:
+        return None
+    candidates = []
+    if percent and percent > 0:
+        candidates.append(percent)
+    candidates += [p for p in range(100, 0, -5)]
+    for s in candidates:
+        if range_query_min(lo, hi, s) == minimum:
+            return s
+    avg = (lo + hi) / 2.0
+    return minimum / avg * 100.0 if avg else 0
+
+
+def is_range_mod(mod):
+    return mod.get('lo') is not None and mod.get('hi') is not None
+
+
 def relative_time(iso_str):
     if not isinstance(iso_str, str) or not iso_str:
         return ''
@@ -1262,6 +1357,11 @@ def parse_mods(parts, by_kind):
                         min=calc_min(roll, 80),
                         kind=matched_kind,
                     )
+                    if hashes == 2 and len(nums) >= 2:
+                        range_m = re.search(r'(\d+(?:\.\d+)?)\s+to\s+(\d+(?:\.\d+)?)', clean, re.I)
+                        if range_m:
+                            mod['lo'] = _int_if_whole(float(range_m.group(1)))
+                            mod['hi'] = _int_if_whole(float(range_m.group(2)))
                     if pending_tier is not None:
                         mod['tier'] = pending_tier
                     if pending_affix:
@@ -1769,6 +1869,8 @@ def plans(item, selected, auto):
         for m in chosen:
             if not auto and opts['custom_mins'] is not None and m['id'] in opts['custom_mins']:
                 bounds[m['id']] = opts['custom_mins'][m['id']]
+            elif is_range_mod(m):
+                bounds[m['id']] = range_query_min(m['lo'], m['hi'], percent)
             elif percent == 80 and 'min' in m:
                 bounds[m['id']] = m['min']
             else:
@@ -1932,6 +2034,9 @@ def format_mod_bound(mod, minimum):
     if minimum is None:
         return mod['label']
     if mod['label'].count('#') == 0 and len(re.findall(r'\d+(?:\.\d+)?', mod['label'])) >= 2 and ' to ' in mod['label'].lower():
+        if is_range_mod(mod):
+            a, b = scaled_range(mod['lo'], mod['hi'], range_scale_for_min(mod['lo'], mod['hi'], minimum))
+            return f"{mod['label']} · min {a} to {b} (avg ≥ {minimum})"
         return f"Avg ≥ {minimum} · {mod['label']}"
     return 'Min ' + re.sub(r'\d+(?:\.\d+)?', str(minimum), mod['label'], count=1)
 
@@ -2244,6 +2349,11 @@ class Plugin:
 
     async def hide_overlay(self):
         self.hide()
+
+    async def set_overlay_open(self, opened):
+        """Frontend reports whether the price-check modal is showing, so a hotkey can close it."""
+        self.modal_open = opened is True
+        return self.modal_open
 
     async def show_quote(self,item,result,league):
         if not self.history:

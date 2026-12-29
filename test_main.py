@@ -610,3 +610,95 @@ class IdleMemoryTests(unittest.TestCase):
             main.cache.clear()
             main.ICON_DATA.clear()
             main.touch_activity()
+
+
+RANGE_STATS = {'result': [
+    {'id': 'explicit', 'entries': [
+        {'id': 'explicit.lightning', 'text': 'Adds # to # Lightning Damage to Attacks'},
+        {'id': 'explicit.life', 'text': '# to maximum Life'},
+    ]},
+]}
+
+RANGE_ITEM = (
+    "Item Class: Gloves\nRarity: Rare\nStorm Grip\nVaal Gauntlets\n--------\n"
+    "Adds 6(1-6) to 222(180-230) Lightning Damage to Attacks\n+98 to maximum Life\n"
+)
+
+
+class RangeModTests(unittest.TestCase):
+    def parse(self):
+        with patch('main.request', return_value=RANGE_STATS):
+            return main.parse(RANGE_ITEM)
+
+    def test_two_value_mod_keeps_ends_and_average(self):
+        mods = {m['id']: m for m in self.parse()['mods']}
+        light = mods['explicit.lightning']
+        self.assertEqual((light['lo'], light['hi']), (6, 222))
+        self.assertEqual(light['roll'], 114)  # trade stores (6 + 222) / 2
+        self.assertEqual(light['min'], 91)    # old single value: floor(114 * 80%)
+        self.assertNotIn('lo', mods['explicit.life'])
+
+    def test_default_display_and_query(self):
+        self.assertEqual(main.scaled_range(6, 222, 80), (5, 178))
+        self.assertEqual(main.range_query_min(6, 222, 80), 91)
+        # Query min never exceeds the average of the shown range.
+        for pct in range(5, 101, 5):
+            a, b = main.scaled_range(6, 222, pct)
+            q = main.range_query_min(6, 222, pct)
+            self.assertLessEqual(q, (a + b) / 2)
+            self.assertLessEqual(a, b)
+
+    def test_scaling_steps_are_proportional(self):
+        self.assertEqual(main.scaled_range(6, 222, 75), (5, 167))
+        self.assertEqual(main.scaled_range(6, 222, 100), (6, 222))
+        self.assertIsNone(main.range_query_min(6, 222, 0))
+        self.assertIsNone(main.range_query_min(6, 222, None))
+
+    def test_scale_recovery_prefers_percent(self):
+        self.assertEqual(main.range_scale_for_min(6, 222, 91, 80), 80)
+        self.assertIsNone(main.range_scale_for_min(6, 222, None, 80))
+
+    def test_backend_default_bounds_use_shown_range(self):
+        item = self.parse()
+        light = next(m for m in item['mods'] if m['id'] == 'explicit.lightning')
+        steps = list(main.plans(item, ['explicit.lightning'], False))
+        self.assertEqual(steps[0][1]['explicit.lightning'], main.range_query_min(light['lo'], light['hi'], 80))
+        steps = list(main.plans(item, {'mods': ['explicit.lightning'], 'percent': 60}, False))
+        self.assertEqual(steps[0][1]['explicit.lightning'], main.range_query_min(6, 222, 60))
+
+    def test_details_show_range(self):
+        item = self.parse()
+        light = next(m for m in item['mods'] if m['id'] == 'explicit.lightning')
+        self.assertEqual(main.format_mod_bound(light, 91), 'Adds 6 to 222 Lightning Damage to Attacks · min 5 to 178 (avg ≥ 91)')
+        life = next(m for m in item['mods'] if m['id'] == 'explicit.life')
+        self.assertEqual(main.format_mod_bound(life, 78), 'Min +78 to maximum Life')
+
+
+class HotkeyToggleTests(unittest.TestCase):
+    def test_hotkey_closes_open_overlay(self):
+        for hit in ('item', 'rune'):
+            self.assertEqual(main.hotkey_action(hit, True, True), 'close')
+            self.assertEqual(main.hotkey_action(hit, True, False), 'close')
+
+    def test_hotkey_scans_only_when_closed_and_focused(self):
+        self.assertEqual(main.hotkey_action('item', False, True), 'item')
+        self.assertEqual(main.hotkey_action('rune', False, True), 'rune')
+        self.assertIsNone(main.hotkey_action('item', False, False))
+        self.assertIsNone(main.hotkey_action(None, True, True))
+
+    def test_overlay_open_sources(self):
+        p = main.Plugin()
+        self.assertFalse(main.overlay_open(p))
+        p.modal_open = True
+        self.assertTrue(main.overlay_open(p))
+        p.modal_open = False
+        p.panel = object()
+        self.assertTrue(main.overlay_open(p))
+
+    def test_set_overlay_open(self):
+        import asyncio
+        p = main.Plugin()
+        self.assertTrue(asyncio.run(p.set_overlay_open(True)))
+        self.assertTrue(main.overlay_open(p))
+        self.assertFalse(asyncio.run(p.set_overlay_open(False)))
+        self.assertFalse(main.overlay_open(p))
