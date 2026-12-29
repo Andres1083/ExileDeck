@@ -741,9 +741,32 @@ class Hotkey:
             pass
 
 
+UI_BUSY_TIMEOUT = 60.0
+DISMISS_GUARD_SECONDS = 0.35
+
+
 def overlay_open(plugin):
     """True while the price-check modal (reported by the frontend) or a backend overlay panel is shown."""
     return bool(getattr(plugin, 'modal_open', False) or getattr(plugin, 'panel', None))
+
+
+def ui_busy(plugin, now=None):
+    """True while a price check or Runeshape scan is still in progress (loading, nothing shown yet)."""
+    gen = getattr(plugin, 'busy_generation', None)
+    if gen is None or gen != getattr(plugin, 'ui_generation', 0):
+        return False
+    now = time.monotonic() if now is None else now
+    return now < getattr(plugin, 'busy_until', 0.0)
+
+
+def ui_active(plugin, now=None):
+    """True while any ExileDeck UI is visible (modal, quote/Runeshape/warning panel) or a check is loading."""
+    return overlay_open(plugin) or ui_busy(plugin, now)
+
+
+def ui_current(plugin, generation):
+    """False when the work started at generation was dismissed by a later hotkey press."""
+    return generation is None or generation == getattr(plugin, 'ui_generation', 0)
 
 
 def hotkey_action(hit, is_overlay_open, game_focused):
@@ -755,6 +778,13 @@ def hotkey_action(hit, is_overlay_open, game_focused):
     if game_focused:
         return hit
     return None
+
+
+def hotkey_guarded(action, dismissed_at, now):
+    """Swallow a duplicate edge right after a dismissal so it cannot start a new search."""
+    if action in ('item', 'rune') and dismissed_at is not None and now - dismissed_at < DISMISS_GUARD_SECONDS:
+        return None
+    return action
 
 
 def poe2_running():
@@ -861,7 +891,7 @@ async def watch(plugin):
             if now>=next_focus_check:
                 focused_now=any(screen.focused() for screen in displays.values())
                 next_focus_check=now+(1.0 if focused_now else 0.5)
-            is_open=overlay_open(plugin)
+            is_open=ui_active(plugin)
             if not focused_now and not is_open:
                 polling=False
                 if await wait_step(0.5):
@@ -884,22 +914,27 @@ async def watch(plugin):
                     game_focused=screen.focused() if hit else False
                 except (OSError,AttributeError):
                     continue
-                action=hotkey_action(hit, overlay_open(plugin), game_focused)
+                action=hotkey_action(hit, ui_active(plugin), game_focused)
+                action=hotkey_guarded(action, getattr(plugin, 'dismissed_at', None), time.monotonic())
                 if action=='close':
-                    # Toggle: close whatever overlay is open, no copy/scan and no warning.
-                    plugin.modal_open=False
-                    plugin.hide()
+                    # Toggle: close whatever ExileDeck UI is visible (or cancel a loading check),
+                    # no copy/scan and no warning.
+                    plugin.dismiss()
                     await decky.emit("close_overlay")
                     break
                 if action=='item':
+                    generation=plugin.begin_busy()
                     try:
                         raw=await asyncio.to_thread(screen.scan)
                     except (OSError,AttributeError):
                         raw=""
-                    await decky.emit("scan",raw,f"No item copied. Press {active_rune_hotkey} for Runeshape.")
+                    if not ui_current(plugin, generation):
+                        break
+                    await decky.emit("scan",raw,f"No item copied. Press {active_rune_hotkey} for Runeshape.",generation)
                     break
                 if action=='rune':
-                    await plugin.scan_runeshape(screen.name)
+                    generation=plugin.begin_busy()
+                    await plugin.scan_runeshape(screen.name, generation)
                     break
             if await wait_step(0.06):
                 break
@@ -2322,7 +2357,8 @@ async def monitor(plugin):
             plugin.frame=await asyncio.to_thread(shot[1].read_bytes)
             plugin.serial+=1
             plugin.last='Reading Runeshape rewards…'
-            await decky.emit('screenshot',plugin.serial,len(plugin.frame))
+            generation=plugin.begin_busy()
+            await decky.emit('screenshot',plugin.serial,len(plugin.frame),generation)
         except OSError:
             plugin.last='Cannot read Steam screenshot.'
 
@@ -2336,6 +2372,30 @@ class Plugin:
     last=''
     history=[]
     since=0
+
+    ui_generation=0
+    busy_generation=None
+    busy_until=0.0
+    dismissed_at=None
+    modal_open=False
+
+    def begin_busy(self):
+        """Mark a check/scan as in progress; returns the generation it belongs to."""
+        self.busy_generation=self.ui_generation
+        self.busy_until=time.monotonic()+UI_BUSY_TIMEOUT
+        return self.ui_generation
+
+    def end_busy(self, generation=None):
+        if generation is None or generation==self.busy_generation:
+            self.busy_generation=None
+
+    def dismiss(self):
+        """Hotkey pressed while our UI is visible or loading: close it and drop pending results."""
+        self.ui_generation+=1
+        self.busy_generation=None
+        self.modal_open=False
+        self.dismissed_at=time.monotonic()
+        self.hide()
 
     def hide(self):
         if self.timer:
@@ -2399,20 +2459,25 @@ class Plugin:
         part=await asyncio.to_thread(read_part)
         return base64.b64encode(part).decode('ascii') if part else ''
 
-    async def scan_runeshape(self,display_name=None):
+    async def scan_runeshape(self,display_name=None,generation=None):
         import decky
         touch_activity()
+        if generation is None:
+            generation=self.begin_busy()
         self.hide()
         self.last='Capturing Runeshape screen…'
         data=await asyncio.to_thread(capture_frame,display_name)
+        if not ui_current(self, generation):
+            return False
         if not data:
             self.last='Direct capture unavailable. Enable Steam + R1 fallback below.'
             self.display([],'Runeshape','Direct capture unavailable. Enable Steam + R1 fallback in ExileDeck.',6)
+            self.end_busy(generation)
             return False
         self.frame=data
         self.serial+=1
         self.last='Reading Runeshape rewards…'
-        await decky.emit('screenshot',self.serial,len(self.frame))
+        await decky.emit('screenshot',self.serial,len(self.frame),generation)
         return True
 
     async def hide_overlay(self):
@@ -2423,36 +2488,58 @@ class Plugin:
         self.modal_open = opened is True
         return self.modal_open
 
-    async def show_quote(self,item,result,league):
+    async def set_ui_busy(self, busy, generation=None):
+        """Frontend reports a price check / Runeshape scan starting or finishing (loading state)."""
+        if busy is True:
+            if ui_current(self, generation):
+                self.busy_generation=self.ui_generation
+                self.busy_until=time.monotonic()+UI_BUSY_TIMEOUT
+        else:
+            self.end_busy(generation)
+        return ui_busy(self)
+
+    async def ui_is_current(self, generation=None):
+        """Frontend asks whether results from generation may still be shown."""
+        return ui_current(self, generation)
+
+    async def show_quote(self,item,result,league,generation=None):
+        if not ui_current(self, generation):
+            return
         if not self.history:
             self.last=''
         card=dict(item=item,result=result,league=league)
         self.display([],item['name'],'',duration=13,card=card)
+        self.end_busy(generation)
 
-    async def show(self,title,message):
+    async def show(self,title,message,generation=None):
+        if not ui_current(self, generation):
+            return
         self.history=[]
         self.last=str(title)[:50]+' · '+str(message)[:150]
         self.display([],str(title)[:50],str(message)[:150])
+        self.end_busy(generation)
 
-    async def rewards(self,serial,rows,league):
+    async def rewards(self,serial,rows,league,generation=None):
         touch_activity()
-        if serial!=self.serial:
+        if serial!=self.serial or not ui_current(self, generation):
             return
         self.history=[]
         if not rows:
             self.last='No Runeshape rows detected.'
             self.display([],'Runeshape','No Runeshape reward rows detected on screen.',5)
+            self.end_busy(generation)
             return
         async with lock:
             info=await asyncio.to_thread(league_info)
             if league not in info['leagues']:
                 league=info['leagues'][0]
             result=await asyncio.to_thread(reward_prices,rows[:20],league)
-        if serial!=self.serial:
+        if serial!=self.serial or not ui_current(self, generation):
             return
         self.history=result['entries']
         self.last=league+' · '+(result['warning'] or 'Stack totals · gold = highest priced')
         self.display(self.history,'ExileDeck',self.last,15)
+        self.end_busy(generation)
 
     async def set_hotkey(self,key):
         global active_hotkey

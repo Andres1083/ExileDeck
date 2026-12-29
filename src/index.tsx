@@ -49,14 +49,16 @@ const modeKey="ExileDeck.runeshape";
 const hotkeyKey="ExileDeck.hotkey";
 const runeHotkeyKey="ExileDeck.runeHotkey";
 type History={enabled:boolean,last:string,history:{name:string,stack:number,price:string,coin?:Coin,best:boolean}[]};
-const showQuote=callable<[Gear,Reply,string],void>("show_quote");
+const setUiBusy=callable<[boolean,number|undefined],boolean>("set_ui_busy");
+const uiIsCurrent=callable<[number|undefined],boolean>("ui_is_current");
+const showQuote=callable<[Gear,Reply,string,number|undefined],void>("show_quote");
 const hideOverlay=callable<[],void>("hide_overlay");
 const setOverlayOpen=callable<[boolean],boolean>("set_overlay_open");
-const show=callable<[string,string],void>("show");
+const show=callable<[string,string,number|undefined],void>("show");
 const settings=callable<[boolean|null],History>("settings");
 const chunk=callable<[number,number],string>("chunk");
 const assetChunk=callable<[string,number],string>("asset_chunk");
-const rewards=callable<[number,Awaited<ReturnType<typeof scan>>,string],void>("rewards");
+const rewards=callable<[number,Awaited<ReturnType<typeof scan>>,string,number|undefined],void>("rewards");
 
 const HOTKEY_OPTIONS=[
   {label:"F9 (Recommended)",data:"F9"},
@@ -154,8 +156,9 @@ async function loadBackendAsset(name:"core.js"|"eng.bin"){
   return out;
 }
 
-async function screenshot(serial:number,size:number){
+async function screenshot(serial:number,size:number,generation?:number){
   activeFrame=serial;
+  reportBusy(true,generation);
   try{
     const pieces:Uint8Array[]=[];
     for(let offset=0;offset<size;){
@@ -166,10 +169,21 @@ async function screenshot(serial:number,size:number){
       offset+=part.length;
     }
     const rows=await scan(new Blob(pieces as BlobPart[]),loadBackendAsset);
-    if(serial===activeFrame)await rewards(serial,rows,getStored(key,"DeckQuote.league"));
+    if(serial===activeFrame && await stillCurrent(generation))await rewards(serial,rows,getStored(key,"DeckQuote.league"),generation);
   }catch(e){
-    if(serial===activeFrame)await show("Runeshape",e instanceof Error?e.message:"Scan failed.");
+    if(serial===activeFrame && await stillCurrent(generation))await show("Runeshape",e instanceof Error?e.message:"Scan failed.",generation);
+  }finally{
+    reportBusy(false,generation);
   }
+}
+
+function reportBusy(busy:boolean,generation?:number){
+  void setUiBusy(busy,generation).catch(()=>{});
+}
+
+async function stillCurrent(generation?:number){
+  if(generation===undefined || generation===null)return true;
+  try{return await uiIsCurrent(generation)}catch{return true}
 }
 
 async function autoPrice(raw:string,league:string){
@@ -181,6 +195,7 @@ async function autoPrice(raw:string,league:string){
 let latest="";
 let lastQuote:{raw:string,league:string,result:Reply}|undefined;
 let running=false;
+let activeGeneration:number|undefined;
 
 function CoinIcon({coin,size=24}:{coin:Coin,size?:number}){
   const [failed,setFailed]=useState(false);
@@ -921,10 +936,13 @@ function openPriceOverlay(item:Gear,raw:string,league:string,res:Reply){
   );
 }
 
-async function triggered(raw:string,message:string){
-  if(running)return;
+async function triggered(raw:string,message:string,generation?:number){
+  // A repeat of the same check is ignored, but a newer check (after a dismissal) still runs.
+  if(running && generation===activeGeneration)return;
   if(raw){latest=raw;lastQuote=undefined}
   running=true;
+  activeGeneration=generation;
+  reportBusy(true,generation);
   try{
     if(!raw)throw Error(message || "No new item detected.");
     const info=await query("leagues","","",[]);
@@ -935,17 +953,20 @@ async function triggered(raw:string,message:string){
     const data=await query("read",raw,league,[]);
     if(!data.item)throw Error(data.error||"Unsupported item.");
     const res=await autoPrice(raw,league);
+    // The hotkey dismissed this check while it was loading: show nothing.
+    if(!await stillCurrent(generation))return;
     if(res.quotes?.length || res.sample!==undefined){
       lastQuote={raw,league,result:res};
       if(data.item.rarity!=="Currency"){
         openPriceOverlay(data.item,raw,league,res);
+        if(!await stillCurrent(generation))closePriceOverlay();
       }else{
-        await showQuote(data.item,res,league);
+        await showQuote(data.item,res,league,generation);
       }
-    }else await show(data.item.name,res.error||"No price available.");
+    }else await show(data.item.name,res.error||"No price available.",generation);
   }catch(e){
-    await show("ExileDeck",e instanceof Error?e.message:"Check Decky connection.");
-  }finally{running=false}
+    if(await stillCurrent(generation))await show("ExileDeck",e instanceof Error?e.message:"Check Decky connection.",generation);
+  }finally{if(activeGeneration===generation)running=false;reportBusy(false,generation)}
 }
 
 function QuoteView({result,item,dirty}:{result:Reply,item?:Gear,dirty?:boolean}){

@@ -1,4 +1,4 @@
-import unittest
+import unittest, time, types
 from unittest.mock import patch
 import main
 
@@ -776,3 +776,101 @@ class SocketablePriceTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertIn('type=Currency', calls[0])
         self.assertEqual(res['source'], 'poe.ninja · per unit')
+
+
+class UiDismissTests(unittest.TestCase):
+    def plugin(self):
+        return main.Plugin()
+
+    def test_warning_panel_counts_as_visible(self):
+        p = self.plugin()
+        p.panel = object()  # e.g. "No item copied" notice drawn by the backend
+        self.assertTrue(main.ui_active(p))
+        self.assertEqual(main.hotkey_action('item', main.ui_active(p), True), 'close')
+        self.assertEqual(main.hotkey_action('rune', main.ui_active(p), True), 'close')
+
+    def test_loading_check_counts_as_visible(self):
+        p = self.plugin()
+        self.assertFalse(main.ui_active(p))
+        gen = p.begin_busy()
+        self.assertTrue(main.ui_busy(p))
+        self.assertEqual(main.hotkey_action('item', main.ui_active(p), True), 'close')
+        p.dismiss()
+        self.assertFalse(main.ui_active(p))
+        self.assertFalse(main.ui_current(p, gen))
+
+    def test_busy_times_out(self):
+        p = self.plugin()
+        p.begin_busy()
+        self.assertFalse(main.ui_busy(p, time.monotonic() + main.UI_BUSY_TIMEOUT + 1))
+
+    def test_late_results_after_dismiss_are_dropped(self):
+        import asyncio
+        p = self.plugin()
+        gen = p.begin_busy()
+        p.dismiss()
+        shown = []
+        p.display = lambda *a, **k: shown.append(a)
+        asyncio.run(p.show('ExileDeck', 'No item copied.', gen))
+        asyncio.run(p.show_quote({'name': 'Chaos Orb'}, {}, 'League', gen))
+        asyncio.run(p.rewards(p.serial, [], 'League', gen))
+        self.assertEqual(shown, [])
+        self.assertFalse(asyncio.run(p.ui_is_current(gen)))
+        self.assertTrue(asyncio.run(p.ui_is_current(p.ui_generation)))
+        self.assertTrue(asyncio.run(p.ui_is_current(None)))
+
+    def test_results_of_current_generation_show_and_end_loading(self):
+        import asyncio
+        p = self.plugin()
+        gen = p.begin_busy()
+        shown = []
+        p.display = lambda *a, **k: shown.append(a)
+        asyncio.run(p.show('ExileDeck', 'No item copied.', gen))
+        self.assertEqual(len(shown), 1)
+        self.assertFalse(main.ui_busy(p))
+
+    def test_frontend_busy_reports(self):
+        import asyncio
+        p = self.plugin()
+        asyncio.run(p.set_ui_busy(True, p.ui_generation))
+        self.assertTrue(main.ui_busy(p))
+        asyncio.run(p.set_ui_busy(False, p.ui_generation))
+        self.assertFalse(main.ui_busy(p))
+        gen = p.ui_generation
+        p.dismiss()
+        asyncio.run(p.set_ui_busy(True, gen))  # stale report from a dismissed check
+        self.assertFalse(main.ui_busy(p))
+
+    def test_old_completion_does_not_clear_newer_loading(self):
+        p = self.plugin()
+        old = p.begin_busy()
+        p.dismiss()
+        new = p.begin_busy()
+        p.end_busy(old)
+        self.assertTrue(main.ui_busy(p))
+        p.end_busy(new)
+        self.assertFalse(main.ui_busy(p))
+
+    def test_duplicate_edge_after_dismiss_is_swallowed(self):
+        now = 100.0
+        self.assertIsNone(main.hotkey_guarded('item', now - 0.1, now))
+        self.assertIsNone(main.hotkey_guarded('rune', now - 0.1, now))
+        self.assertEqual(main.hotkey_guarded('item', now - 1.0, now), 'item')
+        self.assertEqual(main.hotkey_guarded('close', now - 0.1, now), 'close')
+        self.assertEqual(main.hotkey_guarded('item', None, now), 'item')
+
+    def test_nothing_visible_starts_check(self):
+        p = self.plugin()
+        self.assertFalse(main.ui_active(p))
+        self.assertEqual(main.hotkey_action('item', main.ui_active(p), True), 'item')
+        self.assertEqual(main.hotkey_action('rune', main.ui_active(p), True), 'rune')
+        self.assertIsNone(main.hotkey_action('item', main.ui_active(p), False))
+
+    def test_dismiss_closes_modal_and_panel(self):
+        p = self.plugin()
+        p.modal_open = True
+        p.panel = types.SimpleNamespace(close=lambda: None)
+        p.dismiss()
+        self.assertFalse(p.modal_open)
+        self.assertIsNone(p.panel)
+        self.assertFalse(main.ui_active(p))
