@@ -1,11 +1,15 @@
 name: Package ExileDeck
 on:
   push:
-    tags: ['v*']
+    tags:
+      - 'v*'
+      - '!v*-*'
+      - '!v*+*'
 permissions:
   contents: write
 jobs:
   publish:
+    if: ${{ !contains(github.ref_name, '-') && !contains(github.ref_name, '+') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
