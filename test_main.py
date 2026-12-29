@@ -420,5 +420,34 @@ class OverlayTests(unittest.TestCase):
             '[P4] Gain 5 Life per Enemy Hit with Attacks',
         ])
 
+    def test_unload_fast_and_idle(self):
+        import asyncio
+        import sys
+        import types
+
+        async def run_lifecycle():
+            p = main.Plugin()
+            fake_decky = types.SimpleNamespace(emit=lambda *a, **k: asyncio.sleep(0))
+            with patch.dict(sys.modules, {'decky': fake_decky}), \
+                 patch('main.poe2_running', return_value=False), \
+                 patch('main.Hotkey') as hk, \
+                 patch('main.prefetch_common_icons'):
+                main.ICON_DATA['chaos'] = 'data:image/png;base64,AA=='
+                try:
+                    await p._main()
+                    await asyncio.sleep(0.05)
+                    self.assertIsNone(p.monitor)
+                    hk.assert_not_called()
+                    t0 = main.time.monotonic()
+                    await p._unload()
+                    elapsed = main.time.monotonic() - t0
+                    self.assertLess(elapsed, 0.5)
+                    self.assertIsNone(p.watcher)
+                finally:
+                    main.ICON_DATA.clear()
+                    main._shutting_down = False
+
+        asyncio.run(run_lifecycle())
+
 
 

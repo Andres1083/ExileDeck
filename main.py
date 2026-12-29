@@ -22,8 +22,9 @@ NINJA = "https://poe.ninja/poe2/api/economy/exchange/current/overview?"
 cache = {}
 wait_until = {}
 lock = asyncio.Lock()
-AGENT = "ExileDeck/1.0.0 (Steam Deck; personal use)"
+AGENT = "ExileDeck/1.0.1 (Steam Deck; personal use)"
 INDEX = 'https://poe.ninja/poe2/api/data/index-state'
+_shutting_down = False
 
 
 @lru_cache(maxsize=1)
@@ -601,6 +602,7 @@ class Hotkey:
         p,u,i = c.c_void_p,c.c_ulong,c.c_int
         for lib,fn,ret,args in [
             (x,'XOpenDisplay',p,[c.c_char_p]),(x,'XCloseDisplay',i,[p]),
+            (x,'XConnectionNumber',i,[p]),
             (x,'XKeysymToKeycode',c.c_ubyte,[p,u]),(x,'XQueryKeymap',i,[p,p]),
             (x,'XGetInputFocus',i,[p,p,p]),(x,'XFetchName',i,[p,u,p]),
             (x,'XFree',i,[p]),(x,'XFlush',i,[p]),
@@ -712,23 +714,100 @@ class Hotkey:
             self.x.XFlush(self.d)
 
     def close(self):
-        self.x.XCloseDisplay(self.d)
+        d, self.d = self.d, None
+        if not d:
+            return
+        try:
+            import select
+            fd = self.x.XConnectionNumber(d)
+            if fd >= 0:
+                poller = select.poll()
+                poller.register(fd, select.POLLERR | select.POLLHUP | select.POLLNVAL)
+                if poller.poll(0):
+                    return
+            self.x.XCloseDisplay(d)
+        except Exception:
+            pass
+
+
+def poe2_running():
+    """Lightweight /proc scan so the hotkey watcher stays idle when PoE 2 is closed."""
+    if not os.path.isdir('/proc'):
+        return True
+    try:
+        entries = os.listdir('/proc')
+    except OSError:
+        return True
+    for name in entries:
+        if not name.isdigit():
+            continue
+        try:
+            with open(f'/proc/{name}/cmdline', 'rb') as f:
+                cmd = f.read(512)
+            if b'pathofexile' in cmd.lower():
+                return True
+        except OSError:
+            continue
+    return False
 
 
 async def watch(plugin):
     import decky
     displays={}
-    retry=0
+    retry=0.0
+    running=False
+    next_proc_check=0.0
+    next_focus_check=0.0
+    focused_now=False
+    stop=getattr(plugin,'_stop',None)
+
+    async def wait_step(sec):
+        if not stop:
+            await asyncio.sleep(sec)
+            return False
+        if stop.is_set():
+            return True
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=sec)
+            return True
+        except asyncio.TimeoutError:
+            return False
+
     try:
-        while True:
-            if time.monotonic()>=retry:
-                retry=time.monotonic()+15
+        while not (stop and stop.is_set()):
+            now=time.monotonic()
+            if now>=next_proc_check:
+                running=poe2_running()
+                next_proc_check=now+(5.0 if running else 2.5)
+            if not running:
+                if displays:
+                    for screen in displays.values():
+                        screen.close()
+                    displays.clear()
+                    retry=0.0
+                    focused_now=False
+                if await wait_step(2.5):
+                    break
+                continue
+            if now>=retry:
+                retry=now+15.0
                 for name in dict.fromkeys([os.getenv("DISPLAY",":0"),":0",":1"]):
                     if name not in displays:
                         try:
                             displays[name]=Hotkey(name)
                         except (OSError,AttributeError):
                             continue
+            if not displays:
+                if await wait_step(2.0):
+                    break
+                continue
+            if now>=next_focus_check:
+                focused_now=any(screen.focused() for screen in displays.values())
+                next_focus_check=now+(1.0 if focused_now else 0.5)
+            if not focused_now:
+                if await wait_step(0.5):
+                    break
+                continue
             for screen in displays.values():
                 hit=screen.poll()
                 if hit=='item':
@@ -741,10 +820,12 @@ async def watch(plugin):
                 if hit=='rune':
                     await plugin.scan_runeshape(screen.name)
                     break
-            await asyncio.sleep(.035 if displays else 2)
+            if await wait_step(0.06):
+                break
     finally:
         for screen in displays.values():
             screen.close()
+        displays.clear()
 
 
 def valid(raw):
@@ -966,8 +1047,12 @@ def prefetch_common_icons():
     global _last_icon_try
     _last_icon_try = time.monotonic()
     load_cached_icons_from_disk()
+    if _shutting_down:
+        return
     load_icon_catalog()
     for key in COMMON_CURRENCIES:
+        if _shutting_down:
+            return
         ensure_icon_png(key)
 
 
@@ -1719,6 +1804,13 @@ class Plugin:
             self.last='Watching Steam screenshots (Steam + R1)…' if enabled else ''
             self.history=[]
             self.hide()
+            mon=getattr(self,'monitor',None)
+            if enabled:
+                if not mon or mon.done():
+                    self.monitor=asyncio.create_task(monitor(self))
+            elif mon:
+                mon.cancel()
+                self.monitor=None
         return dict(enabled=self.enabled,history=self.history,last=self.last)
 
     async def chunk(self,serial,offset):
@@ -1808,19 +1900,38 @@ class Plugin:
 
     async def query(self,action,raw,league,selected):
         if not ICON_DATA and time.monotonic()-_last_icon_try>30:
-            asyncio.create_task(asyncio.to_thread(prefetch_common_icons))
+            self.icons_task=asyncio.create_task(asyncio.to_thread(prefetch_common_icons))
         async with lock:
             return await asyncio.to_thread(run,action,raw,league,selected)
 
     async def _main(self):
+        global _shutting_down
+        _shutting_down=False
+        self._stop=asyncio.Event()
+        self.monitor=None
+        self.icons_task=None
+        load_cached_icons_from_disk()
         self.watcher=asyncio.create_task(watch(self))
-        self.monitor=asyncio.create_task(monitor(self))
-        self.icons_task=asyncio.create_task(asyncio.to_thread(prefetch_common_icons))
+        if not ICON_DATA:
+            self.icons_task=asyncio.create_task(asyncio.to_thread(prefetch_common_icons))
 
     async def _unload(self):
+        global _shutting_down
+        _shutting_down=True
+        stop=getattr(self,'_stop',None)
+        if stop:
+            stop.set()
         self.hide()
         self.enabled=False
+        tasks=[]
         for name in ('watcher','monitor','icons_task'):
             task=getattr(self,name,None)
-            if task:
+            if task and not task.done():
                 task.cancel()
+                tasks.append(task)
+            setattr(self,name,None)
+        if tasks:
+            try:
+                await asyncio.wait_for(asyncio.gather(*tasks,return_exceptions=True),timeout=1.5)
+            except asyncio.TimeoutError:
+                pass

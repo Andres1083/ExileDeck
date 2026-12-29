@@ -279,11 +279,27 @@ class Panel:
 
     def close(self):
         if self.ctx:
-            bind(self.c,'cairo_destroy',None,P)(self.ctx)
+            try:
+                bind(self.c,'cairo_destroy',None,P)(self.ctx)
+            except Exception:
+                pass
             self.ctx=None
         if self.surface:
-            bind(self.c,'cairo_surface_destroy',None,P)(self.surface)
+            try:
+                bind(self.c,'cairo_surface_destroy',None,P)(self.surface)
+            except Exception:
+                pass
             self.surface=None
         if self.d:
-            bind(self.x,'XCloseDisplay',I,P)(self.d)
-            self.d=None
+            d,self.d=self.d,None
+            try:
+                import select
+                fd=bind(self.x,'XConnectionNumber',I,P)(d)
+                if fd>=0:
+                    poller=select.poll()
+                    poller.register(fd,select.POLLERR|select.POLLHUP|select.POLLNVAL)
+                    if poller.poll(0):
+                        return
+                bind(self.x,'XCloseDisplay',I,P)(d)
+            except Exception:
+                pass
