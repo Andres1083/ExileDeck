@@ -65,6 +65,23 @@ class SpanishTests(unittest.TestCase):
         out, _ = main.spanish.translate(raw, {}, {}, {}, {})
         self.assertEqual(main.parse_properties(out), {'quality': 20, 'ev': 449, 'es': 137})
 
+    @patch('main.save_last_item')
+    @patch('main.request', fake_request)
+    def test_unique_without_base(self, _):
+        raw = ('Clase de objeto: Espadas a dos manos\nRareza: Único\nAgnar\n'
+               'Espada larga vampírica perfeccionada con runas\n--------\nCorrupto')
+        item = main.parse(raw)
+        self.assertEqual((item['name'], item['category'], item['base_unknown']),
+                         ('Agnar', 'weapon.twosword', True))
+
+    def test_ranges_and_fixed_value(self):
+        table = main.spanish.stat_table(
+            stats([('explicit.e', 'Penetran el #% de la resistencia'), ('explicit.f', 'Recupera vida')]),
+            stats([('explicit.e', 'Penetrate #% Resistance'), ('explicit.f', 'Recovers Life')]))
+        self.assertEqual(main.spanish.translate_mod('Penetran el 60(50)% de la resistencia', table),
+                         'Penetrate 60% Resistance')
+        self.assertEqual(main.spanish.translate_mod('Recupera vida — Valor fijo', table), 'Recovers Life')
+
     def test_spanish_is_accepted(self):
         self.assertTrue(main.valid(RING))
 

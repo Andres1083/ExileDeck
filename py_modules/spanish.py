@@ -62,6 +62,9 @@ AFFIXES = [('prefij', 'Prefix'), ('sufij', 'Suffix'), ('implicit', 'Implicit'),
            ('profanad', 'Desecrated')]
 
 NUMBER = re.compile(r'\d+(?:\.\d+)?')
+# Advanced descriptions append the roll range, e.g. 3(2-4) or 60(50).
+RANGE = re.compile(r'(?<=\d)\([-+]?[\d.]+(?:[-–—][-+]?[\d.]+)?\)|\([-+]?[\d.]+[-–—][-+]?[\d.]+\)')
+FIXED = re.compile(r'\s*[-–—]+\s*(?:Valor fijo|Unscalable Value)\s*$', re.I)
 
 
 def item_class(value):
@@ -77,7 +80,7 @@ def clean_markup(text):
 
 
 def template(text):
-    text = re.sub(r'\([-+]?[\d.]+[-–—][-+]?[\d.]+\)', '', clean_markup(text))
+    text = RANGE.sub('', clean_markup(text))
     return fold(NUMBER.sub('#', text)).replace('+#', '#')
 
 
@@ -113,14 +116,14 @@ def translate_mod(line, table):
             return ''
         return match[0]
 
-    body = re.sub(r'\s*\(([^()\d]+)\)', take, line).strip()
+    body = re.sub(r'\s*\(([^()\d]+)\)', take, FIXED.sub('', line)).strip()
     key = template(body)
     first = next((t for t in tags if t in table), 'explicit')
     order = [first, 'explicit'] + [k for k in table if k not in (first, 'explicit')]
     english = next((table[k][key] for k in order if key in table.get(k, {})), None)
     if english is None:
         return None
-    numbers = iter(NUMBER.findall(re.sub(r'\([-+]?[\d.]+[-–—][-+]?[\d.]+\)', '', body)))
+    numbers = iter(NUMBER.findall(RANGE.sub('', body)))
     out = re.sub(r'#', lambda _: next(numbers, '#'), english)
     if re.match(r'\s*\+', body) and out[:1].isdigit():
         out = '+' + out
@@ -183,7 +186,14 @@ def translate(raw, table, bases, uniques, currencies):
         base = find_base(title[-1], bases)
         info['base_known'] = base is not None
         if len(title) > 1:
-            out.append(uniques.get(fold(title[0]), title[0]) if rarity == 'Unique' else title[0])
+            name = title[0]
+            if rarity == 'Unique':
+                # Many unique names (Agnar) are the same in both languages.
+                english = {fold(v): v for v in uniques.values()}
+                found = uniques.get(fold(name)) or english.get(fold(name))
+                info['name_known'] = found is not None or not info['base_known']
+                name = found or name
+            out.append(name)
         out.append(base or title[-1])
     sections = ['\n'.join(out)]
     for section in parts[1:]:

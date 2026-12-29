@@ -979,7 +979,12 @@ def translate_item(raw):
         english = {e.get('id'): e.get('text') for g in en_static for e in g.get('entries', [])}
         currencies = {spanish.fold(e['text']): english[e.get('id')] for g in es_static
                       for e in g.get('entries', []) if e.get('text') and english.get(e.get('id'))}
-    return spanish.translate(raw, table, bases, uniques, currencies)
+    out, info = spanish.translate(raw, table, bases, uniques, currencies)
+    sizes = [[(g.get('id'), len(g.get('entries', []))) for g in groups] for groups in both('data/items')]
+    save_last_item(f'{raw}\n\n===== diagnostico =====\nstats={sum(map(len, table.values()))} '
+                   f'bases={len(bases)} unicos={len(uniques)}\nitems_es={sizes[0]}\nitems_en={sizes[1]}\n'
+                   f'===== traducido =====\n{out}')
+    return out, info
 
 
 def gem_names():
@@ -1727,7 +1732,9 @@ def parse(raw):
         names[-1] = names[-1][9:]
     item = dict(name=names[0], base=names[-1], rarity=rarity, mods=[])
     if not info.get('base_known', True):
-        if rarity not in ('Rare', 'Magic') or item_class not in CATEGORIES:
+        # Rares can be searched by category and uniques by name, so both work without a base.
+        if not (rarity == 'Unique' and len(names) == 2) and (
+                rarity not in ('Rare', 'Magic') or item_class not in CATEGORIES):
             raise ValueError("No encontré el nombre en inglés de este item.")
         item['base_unknown'] = True
         item['base'] = info['original_names'][-1]
@@ -2130,7 +2137,7 @@ def trade_rows(item, league, status, bounds, opts=None):
     type_f = {'rarity': {'option': item['rarity'].lower()}}
     use_base = (opts.get('match_base', True) and not item.get('base_unknown')) or not item.get('category')
     q = dict(status={'option': status}, stats=[dict(type='and', filters=filters)])
-    if use_base or item['rarity'] in ('Unique', 'Gem'):
+    if use_base or item['rarity'] == 'Gem' or (item['rarity'] == 'Unique' and not item.get('base_unknown')):
         q['type'] = item['base']
     else:
         type_f['category'] = {'option': item['category']}
