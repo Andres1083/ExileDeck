@@ -26,8 +26,9 @@ class Tests(unittest.TestCase):
         self.assertEqual(rows,['2 chaos  ·  1–3  (n=2)','5 divine  ·  5–5  (n=1)'])
 
     def test_unidentified(self):
-        with self.assertRaises(ValueError):
-            main.parse('Rarity: Unique\nGold Ring\n--------\nUnidentified')
+        item=main.parse('Rarity: Unique\nGold Ring\n--------\nUnidentified')
+        self.assertTrue(item['unidentified'])
+        self.assertEqual(item['base'],'Gold Ring')
 
     @patch('main.request')
     def test_advanced_roll(self,req):
@@ -874,3 +875,201 @@ class UiDismissTests(unittest.TestCase):
         self.assertFalse(p.modal_open)
         self.assertIsNone(p.panel)
         self.assertFalse(main.ui_active(p))
+
+
+STATS = {'result': [
+    {'id': 'explicit', 'entries': [
+        {'id': 'es_inc', 'text': '#% increased Energy Shield'},
+        {'id': 'light_res', 'text': '#% to Lightning Resistance'},
+        {'id': 'max_light', 'text': '#% to Maximum Lightning Resistance'},
+        {'id': 'mana_regen', 'text': '#% increased Mana Regeneration Rate'},
+        {'id': 'mana_regen_stat', 'text': '#% increased Mana Regeneration Rate while stationary'},
+        {'id': 'str', 'text': '# to Strength'},
+        {'id': 'int', 'text': '# to Intelligence'},
+        {'id': 'adds', 'text': 'Adds # to # Lightning Damage'},
+    ]},
+    {'id': 'implicit', 'entries': [{'id': 'charm', 'text': 'Has # Charm Slots'}]},
+]}
+
+UNIQUE = '''Item Class: Foci
+Rarity: Unique
+The Eternal Spark
+Crystal Focus
+--------
+Energy Shield: 44 (augmented)
+--------
+Item Level: 81
+--------
+{ Unique Modifier }
+56(50-70)% increased Energy Shield
+{ Unique Modifier }
+40% increased Mana Regeneration Rate while stationary
+{ Unique Modifier }
++26(20-30)% to Lightning Resistance
+{ Unique Modifier }
++5% to Maximum Lightning Resistance
+{ Unique Modifier }
+40% increased Mana Regeneration Rate
+'''
+
+
+class V13Tests(unittest.TestCase):
+    @patch('main.request', return_value=STATS)
+    def test_unique_roll_ranges_hide_fixed(self, req):
+        item = main.parse(UNIQUE)
+        labels = [m['label'] for m in item['mods']]
+        self.assertEqual(labels, ['56% increased Energy Shield', '+26% to Lightning Resistance'])
+        self.assertEqual(item['mods'][0]['range_text'], '56 (50–70)')
+        self.assertEqual((item['mods'][1]['roll_lo'], item['mods'][1]['roll_hi']), (20, 30))
+        # 26 is 60% of the way from 20 to 30; 80% of that position -> 20 + 4.8
+        self.assertEqual(item['mods'][1]['min'], 24)
+        self.assertTrue(item['advanced'])
+
+    @patch('main.request', return_value=STATS)
+    def test_unique_without_advanced_text_keeps_mods(self, req):
+        item = main.parse(UNIQUE.replace('(50-70)', '').replace('(20-30)', ''))
+        self.assertEqual(len(item['mods']), 5)
+        self.assertNotIn('advanced', item)
+
+    def test_unique_range_min_positions(self):
+        self.assertEqual(main.unique_range_min(35, 20, 40, 80), 32)
+        self.assertEqual(main.unique_range_min(20, 20, 40, 80), 20)
+        self.assertIsNone(main.unique_range_min(35, 20, 40, 0))
+        self.assertEqual(main.unique_range_min(40, 50, 40, 100), 40)
+
+    @patch('main.leagues', return_value=['Standard'])
+    @patch('main.request', return_value=STATS)
+    def test_unique_auto_includes_variable_mods(self, req, _):
+        item = main.parse(UNIQUE)
+        status, bounds, match, opts = next(main.plans(item, [], True))
+        self.assertIn('light_res', bounds)
+        self.assertEqual(bounds['light_res'], 24)
+
+    def test_unidentified_matching(self):
+        items = {'result': [{'entries': [
+            {'type': 'Gold Ring', 'name': 'Andvarius', 'flags': {'unique': True}},
+            {'type': 'Gold Ring', 'name': "Ventor's Gamble", 'flags': {'unique': True}},
+            {'type': 'Gold Ring'},
+            {'type': 'Unset Ring', 'name': 'Bursting Decay', 'flags': {'unique': True}},
+        ]}]}
+        with patch('main.request', return_value=items):
+            self.assertEqual(main.unique_candidates('Gold Ring'), ['Andvarius', "Ventor's Gamble"])
+            self.assertEqual(main.unique_candidates('Unset Ring'), ['Bursting Decay'])
+            self.assertEqual(main.unique_candidates('Iron Ring'), [])
+
+    @patch('main.leagues', return_value=['Standard'])
+    def test_unidentified_multiple_asks_to_choose(self, _):
+        item = main.parse('Item Class: Rings\nRarity: Unique\nGold Ring\n--------\nUnidentified')
+        with patch('main.unique_candidates', return_value=['Andvarius', "Ventor's Gamble"]):
+            res = main.price(item, 'Standard', [], auto=True)
+        self.assertEqual(res['choose'], ['Andvarius', "Ventor's Gamble"])
+
+    @patch('main.leagues', return_value=['Standard'])
+    def test_unidentified_single_is_auto_picked(self, _):
+        item = main.parse('Rarity: Unique\nUnset Ring\n--------\nUnidentified')
+        seen = {}
+        def fake_rows(it, league, status, bounds, opts=None):
+            seen['name'] = it['name']
+            return dict(total='1', sample=1, quotes=[], rows=['1 divine'], listings=[])
+        with patch('main.unique_candidates', return_value=['Bursting Decay']), patch('main.trade_rows', side_effect=fake_rows):
+            res = main.price(item, 'Standard', [], auto=True)
+        self.assertEqual(seen['name'], 'Bursting Decay')
+        self.assertIn('Unidentified · priced as Bursting Decay', res['details'])
+
+    @patch('main.leagues', return_value=['Standard'])
+    def test_unidentified_choice_must_match_base(self, _):
+        item = main.parse('Rarity: Unique\nGold Ring\n--------\nUnidentified')
+        with patch('main.unique_candidates', return_value=['Andvarius', "Ventor's Gamble"]):
+            res = main.price(item, 'Standard', {'unique': 'Headhunter'}, auto=True)
+        self.assertEqual(res['choose'], ['Andvarius', "Ventor's Gamble"])
+
+    def test_stack_size(self):
+        item = main.parse('Item Class: Stackable Currency\nRarity: Currency\nExalted Orb\n--------\nStack Size: 1,200/5,000\n')
+        self.assertEqual((item['stack'], item['stack_max']), (1200, 5000))
+        res = dict(source='poe.ninja · per unit', quotes=[dict(name='Divine', amount='0.5')])
+        main.add_stack_value(res, dict(stack=7, stack_max=20))
+        self.assertEqual(res['stack']['rows'][0]['have'], '3.5')
+        self.assertEqual(res['stack']['rows'][0]['full'], '10')
+        res2 = dict(source='Trade · lowest listings · median', quotes=[dict(name='Divine', amount='0.5')])
+        main.add_stack_value(res2, dict(stack=7, stack_max=20))
+        self.assertNotIn('stack', res2)
+
+    def test_property_values(self):
+        shield = main.parse('Item Class: Shields\nRarity: Normal\nPolished Targe\n--------\nBlock chance: 25%\nArmour: 71\n--------\nItem Level: 54\n')
+        self.assertIn(('equipment.block', 25), [(e['id'], e['roll']) for e in shield['extras']])
+        bow = main.parse('Item Class: Bows\nRarity: Rare\nX\nDualstring Bow\n--------\nPhysical Damage: 20-40\nCritical Hit Chance: 5.00%\nAttacks per Second: 1.20\n--------\nItem Level: 54\n')
+        got = {e['id']: e['roll'] for e in bow['extras']}
+        self.assertEqual(got['equipment.crit'], 5)
+        self.assertEqual(got['equipment.aps'], 1.2)
+        sceptre = main.parse('Item Class: Sceptres\nRarity: Rare\nX\nShrine Sceptre\n--------\nSpirit: 152 (augmented)\n--------\nItem Level: 72\n')
+        self.assertIn('equipment.spirit', [e['id'] for e in sceptre['extras']])
+        armour = main.parse('Item Class: Body Armours\nRarity: Rare\nX\nRusted Cuirass\n--------\nRunic Ward: 40\nArmour: 71\n--------\nItem Level: 72\n')
+        self.assertIn('equipment.ward', [e['id'] for e in armour['extras']])
+        self.assertFalse(any(e['default'] for e in bow['extras'] if e['id'] in ('equipment.crit', 'equipment.aps')))
+
+    def test_price_fix_detection(self):
+        self.assertFalse(main.likely_price_fixed([('exalted', 1)] * 3))
+        self.assertFalse(main.likely_price_fixed([('exalted', 1), ('divine', 2), ('chaos', 3), ('aug', 5)]))
+        self.assertTrue(main.likely_price_fixed([('mirror', 1), ('vaal', 3), ('alch', 2), ('exalted', 1), ('gcp', 4)]))
+        self.assertFalse(main.likely_price_fixed([('regal', 40), ('exalted', 1), ('divine', 1), ('chaos', 2)]))
+
+    def test_seller_grouping(self):
+        def entry(seller, amount, cur='exalted'):
+            return {'listing': {'price': {'amount': amount, 'currency': cur}, 'account': {'name': seller}}, 'item': {}}
+        fetched = {'result': [entry('a', 1), entry('a', 1), entry('b', 1), entry('a', 2)]}
+        search = {'result': ['1', '2', '3', '4'], 'id': 'q', 'total': 4}
+        item = dict(name='Gold Ring', base='Gold Ring', rarity='Normal', mods=[])
+        with patch('main.request', side_effect=[search, fetched]):
+            rows = main.trade_rows(item, 'Standard', 'available', {})['listings']
+        self.assertEqual([(r['amount'], r.get('count', 1)) for r in rows], [('1', 2), ('1', 1), ('2', 1)])
+        self.assertFalse(any('_seller' in r for r in rows))
+
+WAYSTONE = '''Item Class: Waystones
+Rarity: Rare
+Twisted Vector
+Waystone (Tier 14)
+--------
+Monster Level: 78
+Revives Available: 2 (augmented)
+Item Rarity: +52% (augmented)
+Pack Size: +9% (augmented)
+--------
+Item Level: 82
+--------
+{ Prefix Modifier "Tough" (Tier: 1) }
+20(20-25)% more Monster Life
+{ Prefix Modifier "Fleeting" (Tier: 1) }
+Monsters have 10(10-15)% increased Attack, Cast and Movement Speed
+{ Suffix Modifier "of Erosion" (Tier: 1) }
+Players are periodically Cursed with Elemental Weakness — Unscalable Value
+{ Suffix Modifier "of Exposure" (Tier: 1) }
+-12(-15--10)% maximum Player Resistances
+--------
+Can be used in a Map Device, allowing you to enter a Map. Waystones can only be used once.
+'''
+
+
+class WaystoneTests(unittest.TestCase):
+    def test_detect_and_mods(self):
+        self.assertTrue(main.is_waystone(WAYSTONE))
+        self.assertFalse(main.is_waystone('Rarity: Rare\nX\nGold Ring'))
+        self.assertEqual(len(main.waystone_mods(WAYSTONE)), 4)
+
+    def test_danger_matching(self):
+        res = main.waystone_check(WAYSTONE)
+        self.assertEqual([(d['index'], d['id'], d['level']) for d in res['dangers']],
+                         [(1, 'speed', 'warning'), (2, 'ele_weakness', 'warning'), (3, 'max_res', 'warning')])
+        res = main.waystone_check(WAYSTONE, ['speed', 'max_res'])
+        self.assertEqual([d['id'] for d in res['dangers']], ['ele_weakness'])
+
+    def test_locate_mods(self):
+        mods = main.waystone_mods(WAYSTONE)
+        lines = [
+            dict(text='Monster Level: 78', box=[.40, .30, .50, .32]),
+            dict(text='Players are periodically Cursed with Elemental Weakness', box=[.35, .56, .58, .58]),
+            dict(text='-12% maximum Player Resistances', box=[.35, .59, .52, .61]),
+        ]
+        loc = main.locate_mods(mods, lines)
+        self.assertEqual(sorted(loc['boxes']), [2, 3])
+        self.assertIsNotNone(loc['tooltip'])
+        self.assertEqual(main.locate_mods(mods, [])['boxes'], {})
