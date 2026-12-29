@@ -451,3 +451,162 @@ class OverlayTests(unittest.TestCase):
 
 
 
+
+
+STATS_FIXTURE = {'result': [
+    {'id': 'explicit', 'entries': [
+        {'id': 'explicit.stat_3372524247', 'text': '#% to Fire Resistance'},
+        {'id': 'explicit.stat_4220027924', 'text': '#% to Cold Resistance'},
+        {'id': 'explicit.stat_1671376347', 'text': '#% to Lightning Resistance'},
+        {'id': 'explicit.stat_4277795662', 'text': '#% to Cold and Lightning Resistances'},
+        {'id': 'explicit.stat_2923486259', 'text': '#% to Chaos Resistance'},
+        {'id': 'explicit.stat_4080418644', 'text': '# to Strength'},
+        {'id': 'explicit.stat_3261801346', 'text': '# to Dexterity'},
+        {'id': 'explicit.stat_1379411836', 'text': '# to all Attributes'},
+        {'id': 'explicit.stat_3299347043', 'text': '# to maximum Life'},
+        {'id': 'explicit.stat_life2', 'text': '#% increased Movement Speed'},
+    ]},
+    {'id': 'implicit', 'entries': []},
+]}
+
+GLOVES = (
+    "Item Class: Gloves\nRarity: Rare\nDoom Grip\nVaal Gauntlets\n--------\n"
+    "Quality: +5% (augmented)\nArmour: 120\nEvasion Rating: 110\n--------\n"
+    "Item Level: 80\n--------\nSockets: S\n--------\n"
+    "+25% to Fire Resistance\n+30% to Cold and Lightning Resistances\n+15% to Chaos Resistance\n"
+    "+20 to Strength\n+15 to all Attributes\n+80 to maximum Life\n--------\nCorrupted\n"
+)
+
+BOW = (
+    "Item Class: Bows\nRarity: Rare\nDoom Bow\nExpert Dualstring Bow\n--------\n"
+    "Quality: +0%\nPhysical Damage: 50-100\nElemental Damage: 10-20, 5-30\n"
+    "Critical Hit Chance: 5.00%\nAttacks per Second: 1.20\n--------\nItem Level: 80\n"
+)
+
+
+def trade_reply():
+    return [
+        {'result': ['1'], 'total': 1, 'id': 'q'},
+        {'result': [{'listing': {'price': {'currency': 'exalted', 'amount': 5}}}]},
+    ]
+
+
+class FeedbackTests(unittest.TestCase):
+    def parse(self, raw):
+        with patch('main.request', return_value=STATS_FIXTURE):
+            return main.parse(raw)
+
+    def extras(self, item):
+        return {e['id']: e for e in item.get('extras', [])}
+
+    def search(self, raw, selected, auto):
+        with patch('main.request', return_value=STATS_FIXTURE):
+            item = main.parse(raw)
+        with patch('main.leagues', return_value=['Standard']), \
+             patch('main.request', side_effect=trade_reply()) as req:
+            res = main.price(item, 'Standard', selected, auto=auto)
+        return res, req.call_args_list[0].args[1]['query']
+
+    def test_pseudo_totals(self):
+        ex = self.extras(self.parse(GLOVES))
+        # 25 fire + 30 cold + 30 lightning = 85
+        self.assertEqual(ex['pseudo.pseudo_total_elemental_resistance']['roll'], 85)
+        self.assertTrue(ex['pseudo.pseudo_total_elemental_resistance']['default'])
+        # + chaos 15
+        self.assertEqual(ex['pseudo.pseudo_total_resistance']['roll'], 100)
+        # 20 str + 15 to all attributes x3 = 65
+        self.assertEqual(ex['pseudo.pseudo_total_attributes']['roll'], 65)
+        # 80 life + 2 x (20 + 15) strength
+        self.assertEqual(ex['pseudo.pseudo_total_life']['roll'], 150)
+        self.assertFalse(ex['pseudo.pseudo_total_life']['default'])
+
+    def test_single_resistance_has_no_pseudo(self):
+        item = self.parse("Item Class: Rings\nRarity: Rare\nA\nGold Ring\n--------\n+25% to Fire Resistance\n")
+        self.assertNotIn('pseudo.pseudo_total_elemental_resistance', self.extras(item))
+
+    def test_minion_resistance_is_not_counted(self):
+        self.assertIsNone(main.resistance_source('Minions have +10% to all Elemental Resistances'))
+        self.assertIsNone(main.resistance_source('+2% to Maximum Fire Resistance'))
+
+    def test_armour_defences_and_potential_quality(self):
+        item = self.parse(GLOVES)
+        ex = self.extras(item)
+        self.assertEqual(ex['equipment.ar']['current'], 120)
+        # corrupted item cannot gain quality
+        self.assertEqual(ex['equipment.ar']['potential'], 120)
+        self.assertFalse(item['quality_potential'])
+        clean = self.parse(GLOVES.replace("--------\nCorrupted\n", "") + "")
+        ex = self.extras(clean)
+        # 120 at 5% -> 120 / 1.05 * 1.2 = 137.1
+        self.assertEqual(ex['equipment.ar']['potential'], 137)
+        self.assertEqual(ex['equipment.ev']['potential'], 125)
+        self.assertTrue(clean['quality_potential'])
+        self.assertEqual(clean['sockets'], 1)
+        self.assertEqual(clean['potential_sockets'], 1)
+
+    def test_weapon_dps(self):
+        item = self.parse(BOW)
+        ex = self.extras(item)
+        self.assertEqual(ex['equipment.pdps']['current'], 90)
+        self.assertEqual(ex['equipment.edps']['current'], 39)
+        self.assertEqual(ex['equipment.dps']['current'], 129)
+        # physical scales with quality: floor(75 * 1.2) * 1.2 = 108
+        self.assertEqual(ex['equipment.pdps']['potential'], 108)
+        self.assertEqual(ex['equipment.edps']['potential'], 39)
+        self.assertEqual(ex['equipment.dps']['potential'], 147)
+        self.assertEqual(item['sockets'], 0)
+        self.assertEqual(item['potential_sockets'], 2)
+
+    def test_auto_query_uses_pseudos_and_equipment_filters(self):
+        raw = GLOVES.replace("--------\nCorrupted\n", "")
+        res, q = self.search(raw, [], True)
+        ids = [f['id'] for f in q['stats'][0]['filters']]
+        self.assertIn('pseudo.pseudo_total_elemental_resistance', ids)
+        self.assertIn('pseudo.pseudo_total_attributes', ids)
+        self.assertNotIn('explicit.stat_3372524247', ids)
+        self.assertNotIn('explicit.stat_4080418644', ids)
+        eq = q['filters']['equipment_filters']['filters']
+        self.assertEqual(eq['ar'], {'min': 109})
+        self.assertEqual(eq['ev'], {'min': 100})
+        self.assertNotIn('rune_sockets', eq)
+
+    def test_manual_individual_mods_and_current_quality(self):
+        raw = GLOVES.replace("--------\nCorrupted\n", "")
+        opts = dict(mods=['explicit.stat_3372524247'], props={}, pseudo=False,
+                    potential_quality=False, potential_sockets=False, percent=100)
+        res, q = self.search(raw, opts, False)
+        self.assertEqual(q['stats'][0]['filters'], [{'id': 'explicit.stat_3372524247', 'value': {'min': 25}}])
+        self.assertNotIn('equipment_filters', q['filters'])
+
+    def test_manual_potential_sockets_and_custom_property_min(self):
+        opts = dict(mods=[], props={'equipment.dps': 120, 'equipment.rune_sockets': 2},
+                    potential_quality=True, potential_sockets=True, percent=80)
+        res, q = self.search(BOW, opts, False)
+        eq = q['filters']['equipment_filters']['filters']
+        self.assertEqual(eq['dps'], {'min': 120})
+        self.assertEqual(eq['rune_sockets'], {'min': 2})
+        self.assertEqual(q['stats'][0]['filters'], [])
+
+    def test_panel_manual_keeps_explicitly_picked_resistance(self):
+        raw = GLOVES.replace("--------\nCorrupted\n", "")
+        res, q = self.search(raw, ['explicit.stat_3372524247'], False)
+        ids = [f['id'] for f in q['stats'][0]['filters']]
+        self.assertIn('explicit.stat_3372524247', ids)
+        self.assertNotIn('pseudo.pseudo_total_elemental_resistance', ids)
+
+
+class IdleMemoryTests(unittest.TestCase):
+    def test_release_after_idle(self):
+        main.cache[('u', 'null')] = (1e18, {'result': []})
+        main.ICON_DATA['x'] = 'data:'
+        try:
+            main.touch_activity()
+            self.assertFalse(main.release_idle_memory())
+            self.assertTrue(main.cache)
+            self.assertTrue(main.release_idle_memory(main.time.monotonic() + main.IDLE_RELEASE_SECONDS + 1))
+            self.assertEqual(main.cache, {})
+            self.assertEqual(main.ICON_DATA, {})
+        finally:
+            main.cache.clear()
+            main.ICON_DATA.clear()
+            main.touch_activity()

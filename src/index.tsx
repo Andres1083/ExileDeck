@@ -18,7 +18,9 @@ import {useEffect, useState} from "react";
 import {FaCoins} from "react-icons/fa";
 
 type Mod={id:string,label:string,roll:number|null,min:number|null,kind?:string,tier?:number,affix?:string};
-type Gear={name:string,base:string,rarity:string,category?:string,category_label?:string,ilvl?:number,corrupted?:boolean,mods:Mod[],unmatched?:string[]};
+type Extra={id:string,label:string,roll:number|null,min:number|null,kind:"pseudo"|"property",sources?:string[],default?:boolean,group?:string,current?:number,potential?:number,scales?:boolean};
+type Gear={name:string,base:string,rarity:string,category?:string,category_label?:string,ilvl?:number,corrupted?:boolean,mods:Mod[],unmatched?:string[],extras?:Extra[],quality?:number,quality_potential?:boolean,sockets?:number,potential_sockets?:number};
+type ExtraOpts={pseudo:boolean,potential_quality:boolean,potential_sockets:boolean};
 type Coin={code:string,name:string,icon?:string,icon_path?:string};
 type Quote=Coin & {amount:string,low?:string,high?:string,count?:number};
 type Listing=Coin & {
@@ -34,8 +36,8 @@ type Listing=Coin & {
   fractured?:string[],
   explicits?:string[],
 };
-type SearchFilters={match_base:boolean,use_ilvl:boolean,corrupted:"any"|"true"|"false",status:"available"|"any",percent:number};
-type SearchPayload=SearchFilters & {mods:string[]|Record<string,number|null>};
+type SearchFilters={match_base:boolean,use_ilvl:boolean,corrupted:"any"|"true"|"false",status:"available"|"any",percent:number,pseudo?:boolean,potential_quality?:boolean,potential_sockets?:boolean};
+type SearchPayload=SearchFilters & {mods:string[]|Record<string,number|null>,props?:Record<string,number|null>};
 type Reply={checkedAt?:string,quotes?:Quote[],listings?:Listing[],total?:string|null,sample?:number,details?:string[],gems?:string[],match?:string,scope?:string,filters?:SearchFilters,bounds?:Record<string,number|null>,attempts?:number,automatic?:boolean,warning?:string,error?:string,leagues?:string[],item?:Gear,raw?:string,source?:string,rows?:string[]};
 
 const query=callable<[string,string,string,string[]|SearchPayload],Reply>("query");
@@ -101,6 +103,30 @@ function stepSize(roll:number){
   if(roll<=60)return 5;
   return Math.max(5,Math.round(roll*0.1));
 }
+
+const SOCKET_ID="equipment.rune_sockets";
+
+function extraRoll(e:Extra,o:ExtraOpts):number|null{
+  if(e.kind!=="property")return e.roll;
+  if(e.id===SOCKET_ID)return o.potential_sockets?(e.potential??e.current??0):(e.current??0);
+  if(o.potential_quality && e.scales)return e.potential??e.roll;
+  return e.current??e.roll;
+}
+
+function extraLabel(e:Extra,o:ExtraOpts){
+  if(e.kind!=="property")return e.label;
+  const roll=extraRoll(e,o);
+  if(e.id===SOCKET_ID){
+    return o.potential_sockets && (e.potential??0)!==(e.current??0)
+      ? `Augment Sockets: ${roll} (potential, now ${e.current??0})` : `Augment Sockets: ${e.current??0}`;
+  }
+  const name=e.label.split(":")[0];
+  const at20=o.potential_quality && e.scales && roll!==e.current;
+  return `${name}: ${roll}${at20?` (at 20% quality, now ${e.current})`:""}`;
+}
+
+function hasPseudo(item:Gear){return !!item.extras?.some(e=>e.kind==="pseudo")}
+function canPotentialSockets(item:Gear){return (item.potential_sockets??0)>(item.sockets??0)}
 
 function modPrefix(m:Mod){
   if(m.kind && m.kind!=="explicit")return "["+m.kind.slice(0,3).toUpperCase()+"] ";
@@ -216,12 +242,41 @@ function PriceOverlayModal({
   });
   const [dirty,setDirty]=useState(false);
   const [inspectIdx,setInspectIdx]=useState<number|null>(null);
+  const extras=item.extras||[];
+  const [extraOpts,setExtraOpts]=useState<ExtraOpts>({
+    pseudo:initialResult.filters?.pseudo!==false,
+    potential_quality:initialResult.filters?.potential_quality!==false,
+    potential_sockets:Boolean(initialResult.filters?.potential_sockets),
+  });
+  const [selectedExtras,setSelectedExtras]=useState<Record<string,number|null>>(()=>{
+    const init:Record<string,number|null>={};
+    const b=initialResult.bounds||{};
+    for(const e of item.extras||[]){
+      if(Object.prototype.hasOwnProperty.call(b,e.id))init[e.id]=b[e.id];
+    }
+    return init;
+  });
 
-  const activeIds=Object.keys(selectedMods);
+  const coveredSources=new Set<string>();
+  if(extraOpts.pseudo){
+    for(const e of extras){
+      if(e.kind==="pseudo" && Object.prototype.hasOwnProperty.call(selectedExtras,e.id)){
+        for(const src of e.sources||[])coveredSources.add(src);
+      }
+    }
+  }
+  const activeIds=[...Object.keys(selectedMods).filter(id=>!coveredSources.has(id)),...Object.keys(selectedExtras)];
   const isGear=item.rarity!=="Currency" && item.rarity!=="Gem";
 
   function applyPercent(nextPct:number){
     setPercent(nextPct);
+    setSelectedExtras(prev=>{
+      const updated:Record<string,number|null>={};
+      for(const e of extras){
+        if(Object.prototype.hasOwnProperty.call(prev,e.id))updated[e.id]=extraMin(e,extraOpts,nextPct);
+      }
+      return updated;
+    });
     setSelectedMods(prev=>{
       const updated:Record<string,number|null>={};
       for(const m of item.mods){
@@ -265,10 +320,88 @@ function PriceOverlayModal({
     setDirty(true);
   }
 
+  function extraMin(e:Extra,o:ExtraOpts,pct:number){
+    if(e.id===SOCKET_ID)return extraRoll(e,o);
+    return calcMin(extraRoll(e,o),pct);
+  }
+
+  function toggleExtra(e:Extra){
+    setSelectedExtras(prev=>{
+      const next={...prev};
+      if(Object.prototype.hasOwnProperty.call(next,e.id))delete next[e.id];
+      else next[e.id]=extraMin(e,extraOpts,percent);
+      return next;
+    });
+    setDirty(true);
+  }
+
+  function nudgeExtra(e:Extra,dir:-1|1){
+    const roll=extraRoll(e,extraOpts);
+    if(roll===null||e.id===SOCKET_ID)return;
+    const step=stepSize(roll);
+    setSelectedExtras(prev=>{
+      const cur=prev[e.id];
+      const base=cur===null||cur===undefined ? (calcMin(roll,80) ?? roll) : cur;
+      let nextVal=dir>0 ? base+step : base-step;
+      nextVal=Math.max(0,Math.min(roll,Math.round(nextVal*10)/10));
+      return {...prev,[e.id]:nextVal<=0?null:nextVal};
+    });
+    setDirty(true);
+  }
+
+  function changeExtraOpts(patch:Partial<ExtraOpts>){
+    const next={...extraOpts,...patch};
+    setExtraOpts(next);
+    setSelectedExtras(prev=>{
+      const updated:Record<string,number|null>={...prev};
+      for(const e of extras){
+        if(!Object.prototype.hasOwnProperty.call(updated,e.id))continue;
+        if(e.kind==="pseudo" && patch.pseudo===false){delete updated[e.id];continue}
+        updated[e.id]=extraMin(e,next,percent);
+      }
+      if(patch.pseudo===true){
+        for(const e of extras){
+          if(e.kind==="pseudo" && e.default)updated[e.id]=extraMin(e,next,percent);
+        }
+      }
+      if(patch.potential_sockets!==undefined){
+        const sock=extras.find(e=>e.id===SOCKET_ID);
+        if(sock){
+          if(patch.potential_sockets)updated[SOCKET_ID]=sock.potential??0;
+          else if((sock.current??0)>0)updated[SOCKET_ID]=sock.current??0;
+          else delete updated[SOCKET_ID];
+        }
+      }
+      return updated;
+    });
+    if(patch.pseudo===false){
+      setSelectedMods(prev=>{
+        const out={...prev};
+        for(const e of extras){
+          if(e.kind!=="pseudo" || !Object.prototype.hasOwnProperty.call(selectedExtras,e.id))continue;
+          for(const src of e.sources||[]){
+            const m=item.mods.find(x=>x.id===src);
+            if(m && !Object.prototype.hasOwnProperty.call(out,m.id))out[m.id]=calcMin(m.roll,percent);
+          }
+        }
+        return out;
+      });
+    }
+    setDirty(true);
+  }
+
   function selectAll(on:boolean){
     if(!on){
       setSelectedMods({});
+      setSelectedExtras({});
     }else{
+      const ex:Record<string,number|null>={};
+      for(const e of extras){
+        if(e.kind==="pseudo" ? (extraOpts.pseudo && e.default) : (e.default || (e.id===SOCKET_ID && extraOpts.potential_sockets))){
+          ex[e.id]=extraMin(e,extraOpts,percent);
+        }
+      }
+      setSelectedExtras(ex);
       const next:Record<string,number|null>={};
       for(const m of item.mods){
         next[m.id]=calcMin(m.roll,percent);
@@ -282,8 +415,16 @@ function PriceOverlayModal({
     if(busy)return;
     setBusy(true);
     try{
+      const mods:Record<string,number|null>={};
+      for(const id of Object.keys(selectedMods)){
+        if(!coveredSources.has(id))mods[id]=selectedMods[id];
+      }
       const payload:SearchPayload={
-        mods:selectedMods,
+        mods,
+        props:selectedExtras,
+        pseudo:extraOpts.pseudo,
+        potential_quality:extraOpts.potential_quality,
+        potential_sockets:extraOpts.potential_sockets,
         percent,
         match_base:matchBase,
         use_ilvl:useIlvl,
@@ -321,7 +462,13 @@ function PriceOverlayModal({
         if(Object.prototype.hasOwnProperty.call(b,m.id))next[m.id]=b[m.id];
       }
       setSelectedMods(next);
+      const nx:Record<string,number|null>={};
+      for(const e of extras){
+        if(Object.prototype.hasOwnProperty.call(b,e.id))nx[e.id]=b[e.id];
+      }
+      setSelectedExtras(nx);
       const f=quote.filters;
+      setExtraOpts({pseudo:f?.pseudo!==false,potential_quality:f?.potential_quality!==false,potential_sockets:Boolean(f?.potential_sockets)});
       setPercent(f?.percent && f.percent>0 ? f.percent : 80);
       setMatchBase(f ? f.match_base : !item.category);
       setUseIlvl(Boolean(f?.use_ilvl));
@@ -473,6 +620,30 @@ function PriceOverlayModal({
         >
           {includeOffline?"All Sellers":"Online"}
         </DialogButton>
+        {hasPseudo(item) && <DialogButton
+          className="exiledeck-btn exiledeck-chip"
+          disabled={busy}
+          onClick={()=>changeExtraOpts({pseudo:!extraOpts.pseudo})}
+          style={chipStyle(extraOpts.pseudo)}
+        >
+          {extraOpts.pseudo?"Pseudo totals":"Individual mods"}
+        </DialogButton>}
+        {item.quality_potential && <DialogButton
+          className="exiledeck-btn exiledeck-chip"
+          disabled={busy}
+          onClick={()=>changeExtraOpts({potential_quality:!extraOpts.potential_quality})}
+          style={chipStyle(extraOpts.potential_quality)}
+        >
+          {extraOpts.potential_quality?"Quality: 20% potential":`Quality: ${item.quality??0}% current`}
+        </DialogButton>}
+        {canPotentialSockets(item) && <DialogButton
+          className="exiledeck-btn exiledeck-chip"
+          disabled={busy}
+          onClick={()=>changeExtraOpts({potential_sockets:!extraOpts.potential_sockets})}
+          style={chipStyle(extraOpts.potential_sockets)}
+        >
+          {extraOpts.potential_sockets?`Sockets: ${item.potential_sockets} potential`:`Sockets: ${item.sockets??0} current`}
+        </DialogButton>}
       </Focusable>}
 
       {/* Two-Column Content */}
@@ -577,7 +748,43 @@ function PriceOverlayModal({
 
         {/* Right: Full Interactive Mod Checklist */}
         <Focusable flow-children="column" style={{flex:1,minWidth:0,maxHeight:420,overflowY:"auto",padding:"2px 4px"}}>
-          <div style={{display:"flex",justifyContent:"space-between",fontSize:11,color:"#78decc",fontWeight:600,marginBottom:4}}>
+          {!!extras.length && <div style={{fontSize:11,color:"#78decc",fontWeight:600,marginBottom:4}}>
+            PSEUDO &amp; ITEM PROPERTIES ({Object.keys(selectedExtras).length} / {extras.length} ON)
+          </div>}
+          {extras.map((e,i)=>{
+            const isOn=Object.prototype.hasOwnProperty.call(selectedExtras,e.id);
+            const curMin=selectedExtras[e.id];
+            const roll=extraRoll(e,extraOpts);
+            const muted=e.kind==="pseudo" && !extraOpts.pseudo;
+            return <Focusable key={e.id || i} flow-children="row" style={{display:"flex",alignItems:"center",gap:4,marginBottom:3,opacity:muted?0.55:1}}>
+              <DialogButton
+                className="exiledeck-btn"
+                disabled={busy||muted}
+                onClick={()=>toggleExtra(e)}
+                style={{
+                  flex:1,minWidth:0,textAlign:"left",padding:"4px 8px",fontSize:11.5,lineHeight:"15px",borderRadius:4,
+                  background:isOn?"#173945":"#111e27",
+                  color:isOn?"#eef8fc":"#7d95a6",
+                  border:isOn?"1px solid #59ccb4":"1px solid #223542",
+                }}
+              >
+                <span style={{color:isOn?"#64d5bd":"#5a7282",fontWeight:700,marginRight:5}}>{isOn?"☑":"☐"}</span>
+                <span style={{color:isOn?"#ffd487":"#6d8291",marginRight:4}}>{e.kind==="pseudo"?"[PSEUDO]":"[PROP]"}</span>
+                <span>{extraLabel(e,extraOpts)}</span>
+              </DialogButton>
+              {isOn && roll!==null && e.id!==SOCKET_ID && <>
+                <DialogButton className="exiledeck-btn exiledeck-chip" disabled={busy} onClick={()=>nudgeExtra(e,-1)}
+                  style={{width:24,padding:"4px 6px",fontSize:12,lineHeight:"15px",fontWeight:700,background:"#162a36",color:"#c7d9e3",border:"1px solid #2b4554"}}>−</DialogButton>
+                <div style={{minWidth:38,textAlign:"center",fontSize:11,fontWeight:700,color:"#78decc"}}>
+                  {curMin!==null && curMin!==undefined ? `≥${curMin}` : "Any"}
+                </div>
+                <DialogButton className="exiledeck-btn exiledeck-chip" disabled={busy} onClick={()=>nudgeExtra(e,1)}
+                  style={{width:24,padding:"4px 6px",fontSize:12,lineHeight:"15px",fontWeight:700,background:"#162a36",color:"#c7d9e3",border:"1px solid #2b4554"}}>+</DialogButton>
+              </>}
+              {isOn && e.id===SOCKET_ID && <div style={{minWidth:38,textAlign:"center",fontSize:11,fontWeight:700,color:"#78decc"}}>≥{curMin}</div>}
+            </Focusable>;
+          })}
+          <div style={{display:"flex",justifyContent:"space-between",fontSize:11,color:"#78decc",fontWeight:600,marginBottom:4,marginTop:extras.length?6:0}}>
             <span>MODIFIERS ({activeIds.length} / {item.mods.length} ON)</span>
             <span style={{color:"#8fa9ba",fontWeight:400}}>← listings · A toggle</span>
           </div>
@@ -585,12 +792,13 @@ function PriceOverlayModal({
             {item.rarity==="Gem" ? (result.details?.join(" · ") || "Exact gem search") : "No filterable modifiers parsed on this item."}
           </div>}
           {item.mods.map((m,i)=>{
-            const isOn=Object.prototype.hasOwnProperty.call(selectedMods,m.id);
+            const covered=coveredSources.has(m.id);
+            const isOn=!covered && Object.prototype.hasOwnProperty.call(selectedMods,m.id);
             const curMin=selectedMods[m.id];
             return <Focusable key={m.id || i} flow-children="row" style={{display:"flex",alignItems:"center",gap:4,marginBottom:3}}>
               <DialogButton
                 className="exiledeck-btn"
-                disabled={busy}
+                disabled={busy||covered}
                 onClick={()=>toggleMod(m)}
                 style={{
                   flex:1,
@@ -606,6 +814,7 @@ function PriceOverlayModal({
                 }}
               >
                 <span style={{color:isOn?"#64d5bd":"#5a7282",fontWeight:700,marginRight:5}}>{isOn?"☑":"☐"}</span>
+                {covered && <span style={{color:"#6d8291",marginRight:4}}>[in pseudo]</span>}
                 {modPrefix(m) && <span style={{color:isOn?"#ffd487":"#6d8291",marginRight:4}}>{modPrefix(m)}</span>}
                 <span>{m.label}</span>
               </DialogButton>

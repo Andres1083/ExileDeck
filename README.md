@@ -39,6 +39,7 @@ Hover an item in Path of Exile 2 and press your **`F9`** grip button:
 - **A on a Modifier**: Toggle the modifier ON/OFF.
 - **`−` / `+`**: Adjust a modifier's minimum roll.
 - **Top Chips**: Quick-toggle `Auto`, `All Mods`, `Clear`, `Min %`, `Any Class / Exact Base`, `iLvl`, `Corrupted`, `Online / All`, then hit **Search**.
+- **Pseudo & Item Properties**: resistance and attribute mods are combined into pseudo totals (e.g. *total Elemental Resistance*, *total Attributes*); the `Pseudo totals / Individual mods` chip switches back to the single mods. Armour, Evasion, Energy Shield and weapon DPS / pDPS / eDPS are offered as filters. `Quality: 20% potential` prices defences and physical DPS as if the item were 20% quality, and `Sockets: N potential` searches for the sockets the item can still get. Each row can be toggled and its minimum adjusted like a modifier.
 - **B**: Close overlay and return straight to the game.
 
 *(Currency items show instant per-unit `poe.ninja` quotes. Hotkey can be changed in ExileDeck settings.)*
@@ -54,4 +55,4 @@ Open **… → Decky → ExileDeck → Gem lookup** to check any cut/uncut gem b
 ## Notes & Credits
 
 - Not affiliated with or endorsed by Grinding Gear Games. No game memory reads, file edits, or login cookies.
-- Adapted from [poe2-price-checker](https://github.com/IKrasnodymov/poe2-price-checker), [poe-deck](https://github.com/Stonkszilla/poe-deck), and [scalpel-expedition](https://github.com/portlek/scalpel-expedition/tree/799b0d733e335aa164439d16408e40e367c43e45). Local OCR via `tesseract.js-core` (see `licenses/`).
+- Adapted from [poe2-price-checker](https://github.com/IKrasnodymov/poe2-price-checker), [poe-deck](https://github.com/Stonkszilla/poe-deck), and [scalpel-expedition](https://github.com/portlek/scalpel-expedition/tree/799b0d733e335aa164439d16408e40e367c43e45). Pseudo totals, defence/DPS filters and potential quality/sockets follow the approach of [Exiled Exchange 2](https://github.com/Kvan7/Exiled-Exchange-2) (MIT), reimplemented for ExileDeck. Local OCR via `tesseract.js-core` (see `licenses/`).

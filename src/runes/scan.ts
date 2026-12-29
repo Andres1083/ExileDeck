@@ -25,6 +25,14 @@ self.onmessage=async ({data:{crops,eng}})=>{
 }`
 let cachedCore:string|null=null;
 let cachedEng:Uint8Array|null=null;
+// Keep the OCR engine (~4 MB of code + ~5 MB model) only briefly after a scan,
+// so it does not stay in memory while Runeshape is not being used.
+const OCR_CACHE_MS=60000;
+let cacheTimer:ReturnType<typeof setTimeout>|undefined;
+function keepCacheBriefly(){
+  if(cacheTimer)clearTimeout(cacheTimer);
+  cacheTimer=setTimeout(()=>{cachedCore=null;cachedEng=null;cacheTimer=undefined},OCR_CACHE_MS);
+}
 
 export type AssetLoader=(name:"core.js"|"eng.bin")=>Promise<Uint8Array>;
 
@@ -67,5 +75,5 @@ export async function scan(
       worker.postMessage({crops,eng:engCopy.buffer},[engCopy.buffer]);
     });
     return rows.map((r,i)=>({box:[r.x0/width,r.textY0/height,r.x1/width,r.textY1/height],...parseReward(lines[i])}));
-  } finally {worker.terminate();URL.revokeObjectURL(url)}
+  } finally {worker.terminate();URL.revokeObjectURL(url);keepCacheBriefly()}
 }
