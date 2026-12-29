@@ -1,3 +1,4 @@
+import math
 import socket
 import ssl
 import subprocess
@@ -655,11 +656,21 @@ class Hotkey:
         rdown=held(self.rune_key)
         redge=rdown and not self.rune_down
         self.rune_down=rdown
-        if edge and all(self.keys) and not any(map(held,self.keys[1:])) and self.focused():
+        if edge and all(self.keys) and not any(map(held,self.keys[1:])):
             return 'item'
-        if redge and self.rune_key and self.rune_key!=self.keys[0] and not any(map(held,self.keys[1:])) and self.focused():
+        if redge and self.rune_key and self.rune_key!=self.keys[0] and not any(map(held,self.keys[1:])):
             return 'rune'
         return None
+
+    def sync_edges(self):
+        """Record which hotkeys are held without reporting a press (used after a polling gap)."""
+        self.sync_key()
+        buf=(self.c.c_ubyte*32)()
+        self.x.XQueryKeymap(self.d,buf)
+        def held(k):
+            return bool(k and (buf[k//8] & (1<<(k%8))))
+        self.down=held(self.keys[0])
+        self.rune_down=held(self.rune_key)
 
     def scan(self):
         # Wait for an ownership event, without sampling clipboard contents.
@@ -730,6 +741,52 @@ class Hotkey:
             pass
 
 
+UI_BUSY_TIMEOUT = 60.0
+DISMISS_GUARD_SECONDS = 0.35
+
+
+def overlay_open(plugin):
+    """True while the price-check modal (reported by the frontend) or a backend overlay panel is shown."""
+    return bool(getattr(plugin, 'modal_open', False) or getattr(plugin, 'panel', None))
+
+
+def ui_busy(plugin, now=None):
+    """True while a price check or Runeshape scan is still in progress (loading, nothing shown yet)."""
+    gen = getattr(plugin, 'busy_generation', None)
+    if gen is None or gen != getattr(plugin, 'ui_generation', 0):
+        return False
+    now = time.monotonic() if now is None else now
+    return now < getattr(plugin, 'busy_until', 0.0)
+
+
+def ui_active(plugin, now=None):
+    """True while any ExileDeck UI is visible (modal, quote/Runeshape/warning panel) or a check is loading."""
+    return overlay_open(plugin) or ui_busy(plugin, now)
+
+
+def ui_current(plugin, generation):
+    """False when the work started at generation was dismissed by a later hotkey press."""
+    return generation is None or generation == getattr(plugin, 'ui_generation', 0)
+
+
+def hotkey_action(hit, is_overlay_open, game_focused):
+    """Decide what a hotkey press does: close an open overlay, start a scan, or nothing."""
+    if not hit:
+        return None
+    if is_overlay_open:
+        return 'close'
+    if game_focused:
+        return hit
+    return None
+
+
+def hotkey_guarded(action, dismissed_at, now):
+    """Swallow a duplicate edge right after a dismissal so it cannot start a new search."""
+    if action in ('item', 'rune') and dismissed_at is not None and now - dismissed_at < DISMISS_GUARD_SECONDS:
+        return None
+    return action
+
+
 def poe2_running():
     """Lightweight /proc scan so the hotkey watcher stays idle when PoE 2 is closed."""
     if not os.path.isdir('/proc'):
@@ -751,6 +808,34 @@ def poe2_running():
     return False
 
 
+IDLE_RELEASE_SECONDS = 120
+_last_activity = time.monotonic()
+
+
+def touch_activity():
+    global _last_activity
+    _last_activity = time.monotonic()
+
+
+def release_idle_memory(now=None):
+    """Drop cached market data and icon copies after a quiet spell; they reload from disk on demand."""
+    now = time.monotonic() if now is None else now
+    if now - _last_activity < IDLE_RELEASE_SECONDS:
+        return False
+    released = bool(cache) or bool(ICON_DATA)
+    cache.clear()
+    ICON_DATA.clear()
+    if released:
+        import gc
+        gc.collect()
+        try:
+            import ctypes
+            ctypes.CDLL('libc.so.6').malloc_trim(0)
+        except (OSError, AttributeError):
+            pass
+    return released
+
+
 async def watch(plugin):
     import decky
     displays={}
@@ -759,6 +844,7 @@ async def watch(plugin):
     next_proc_check=0.0
     next_focus_check=0.0
     focused_now=False
+    polling=False
     stop=getattr(plugin,'_stop',None)
 
     async def wait_step(sec):
@@ -779,6 +865,7 @@ async def watch(plugin):
             if now>=next_proc_check:
                 running=poe2_running()
                 next_proc_check=now+(5.0 if running else 2.5)
+            release_idle_memory(now)
             if not running:
                 if displays:
                     for screen in displays.values():
@@ -804,21 +891,50 @@ async def watch(plugin):
             if now>=next_focus_check:
                 focused_now=any(screen.focused() for screen in displays.values())
                 next_focus_check=now+(1.0 if focused_now else 0.5)
-            if not focused_now:
+            is_open=ui_active(plugin)
+            if not focused_now and not is_open:
+                polling=False
                 if await wait_step(0.5):
                     break
                 continue
+            if not polling:
+                # Coming back from a gap: note held keys so a held key is not seen as a new press.
+                polling=True
+                for screen in displays.values():
+                    try:
+                        screen.sync_edges()
+                    except (OSError,AttributeError):
+                        pass
+                if await wait_step(0.06):
+                    break
+                continue
             for screen in displays.values():
-                hit=screen.poll()
-                if hit=='item':
+                try:
+                    hit=screen.poll()
+                    game_focused=screen.focused() if hit else False
+                except (OSError,AttributeError):
+                    continue
+                action=hotkey_action(hit, ui_active(plugin), game_focused)
+                action=hotkey_guarded(action, getattr(plugin, 'dismissed_at', None), time.monotonic())
+                if action=='close':
+                    # Toggle: close whatever ExileDeck UI is visible (or cancel a loading check),
+                    # no copy/scan and no warning.
+                    plugin.dismiss()
+                    await decky.emit("close_overlay")
+                    break
+                if action=='item':
+                    generation=plugin.begin_busy()
                     try:
                         raw=await asyncio.to_thread(screen.scan)
                     except (OSError,AttributeError):
                         raw=""
-                    await decky.emit("scan",raw,f"No item copied. Press {active_rune_hotkey} for Runeshape.")
+                    if not ui_current(plugin, generation):
+                        break
+                    await decky.emit("scan",raw,f"No item copied. Press {active_rune_hotkey} for Runeshape.",generation)
                     break
-                if hit=='rune':
-                    await plugin.scan_runeshape(screen.name)
+                if action=='rune':
+                    generation=plugin.begin_busy()
+                    await plugin.scan_runeshape(screen.name, generation)
                     break
             if await wait_step(0.06):
                 break
@@ -1137,6 +1253,50 @@ def calc_min(roll, percent):
     return max(1, int(roll * percent / 100.0))
 
 
+def _int_if_whole(v):
+    return int(v) if float(v).is_integer() else v
+
+
+def round_half_up(x):
+    return int(math.floor(x + 0.5))
+
+
+def scaled_range(lo, hi, scale_pct):
+    """Scale an 'X to Y' mod by a percentage; integers, >= 0, X <= Y."""
+    a = max(0, round_half_up(lo * scale_pct / 100.0))
+    b = max(0, round_half_up(hi * scale_pct / 100.0))
+    return (a, b) if a <= b else (b, a)
+
+
+def range_query_min(lo, hi, scale_pct):
+    """Trade min (average) for the shown 'X to Y' minimum; floored so the shown range is never excluded."""
+    if scale_pct is None or scale_pct <= 0:
+        return None
+    a, b = scaled_range(lo, hi, scale_pct)
+    if a <= 0 and b <= 0:
+        return None
+    return math.floor((a + b) / 2.0 + 1e-9)
+
+
+def range_scale_for_min(lo, hi, minimum, percent=80):
+    """Recover the scale the UI used for a searched average minimum."""
+    if minimum is None:
+        return None
+    candidates = []
+    if percent and percent > 0:
+        candidates.append(percent)
+    candidates += [p for p in range(100, 0, -5)]
+    for s in candidates:
+        if range_query_min(lo, hi, s) == minimum:
+            return s
+    avg = (lo + hi) / 2.0
+    return minimum / avg * 100.0 if avg else 0
+
+
+def is_range_mod(mod):
+    return mod.get('lo') is not None and mod.get('hi') is not None
+
+
 def relative_time(iso_str):
     if not isinstance(iso_str, str) or not iso_str:
         return ''
@@ -1232,6 +1392,11 @@ def parse_mods(parts, by_kind):
                         min=calc_min(roll, 80),
                         kind=matched_kind,
                     )
+                    if hashes == 2 and len(nums) >= 2:
+                        range_m = re.search(r'(\d+(?:\.\d+)?)\s+to\s+(\d+(?:\.\d+)?)', clean, re.I)
+                        if range_m:
+                            mod['lo'] = _int_if_whole(float(range_m.group(1)))
+                            mod['hi'] = _int_if_whole(float(range_m.group(2)))
                     if pending_tier is not None:
                         mod['tier'] = pending_tier
                     if pending_affix:
@@ -1244,6 +1409,262 @@ def parse_mods(parts, by_kind):
     return mods, unmatched
 
 
+
+# --- Item properties, pseudo totals and potential crafting (trade filter ids verified
+# against https://www.pathofexile.com/api/trade2/data/filters and /data/stats) ---
+
+ARMOUR_CLASSES = ('Body Armours', 'Boots', 'Gloves', 'Helmets', 'Shields', 'Bucklers', 'Foci')
+WEAPON_CLASSES = ('Bows', 'Crossbows', 'Wands', 'Staves', 'Quarterstaves', 'Sceptres',
+                  'One Hand Maces', 'Two Hand Maces', 'One Hand Swords', 'Two Hand Swords',
+                  'One Hand Axes', 'Two Hand Axes', 'Claws', 'Daggers', 'Flails', 'Spears')
+# Normal augment sockets an unmodified item of this class can reach (Artificer's Orb).
+MAX_SOCKETS = {
+    'Body Armours': 2, 'Bows': 2, 'Crossbows': 2, 'Staves': 2, 'Quarterstaves': 2,
+    'Two Hand Maces': 2, 'Two Hand Swords': 2, 'Two Hand Axes': 2,
+    'Helmets': 1, 'Gloves': 1, 'Boots': 1, 'Shields': 1, 'Bucklers': 1, 'Foci': 1,
+    'One Hand Maces': 1, 'One Hand Swords': 1, 'One Hand Axes': 1, 'Claws': 1,
+    'Daggers': 1, 'Spears': 1, 'Flails': 1, 'Wands': 1, 'Sceptres': 1,
+}
+UNIQUE_SOCKETS = {
+    "Atziri's Splendour": 6, "Runeseeker's Call": 5, 'Greymake': 4, 'Morior Invictus': 4,
+    'The Bringer of Rain': 4, "Serle's Grit": 3, 'Darkness Enthroned': 2,
+    "Mahuxotl's Machination": 2,
+}
+TARGET_QUALITY = 20
+
+PSEUDO_IDS = {
+    'ele_res': 'pseudo.pseudo_total_elemental_resistance',
+    'total_res': 'pseudo.pseudo_total_resistance',
+    'fire_res': 'pseudo.pseudo_total_fire_resistance',
+    'cold_res': 'pseudo.pseudo_total_cold_resistance',
+    'lightning_res': 'pseudo.pseudo_total_lightning_resistance',
+    'chaos_res': 'pseudo.pseudo_total_chaos_resistance',
+    'attributes': 'pseudo.pseudo_total_attributes',
+    'life': 'pseudo.pseudo_total_life',
+    'mana': 'pseudo.pseudo_total_mana',
+}
+EQUIP_IDS = {
+    'ar': 'equipment.ar', 'ev': 'equipment.ev', 'es': 'equipment.es',
+    'dps': 'equipment.dps', 'pdps': 'equipment.pdps', 'edps': 'equipment.edps',
+    'aps': 'equipment.aps', 'sockets': 'equipment.rune_sockets',
+}
+
+_ELE = ('fire', 'cold', 'lightning')
+RES_SOURCES = {
+    'all elemental resistances': (_ELE, False),
+    'fire resistance': (('fire',), False),
+    'cold resistance': (('cold',), False),
+    'lightning resistance': (('lightning',), False),
+    'fire and lightning resistances': (('fire', 'lightning'), False),
+    'fire and cold resistances': (('fire', 'cold'), False),
+    'cold and lightning resistances': (('cold', 'lightning'), False),
+    'chaos resistance': ((), True),
+    'fire and chaos resistances': (('fire',), True),
+    'cold and chaos resistances': (('cold',), True),
+    'lightning and chaos resistances': (('lightning',), True),
+    'all resistances': (_ELE, True),
+}
+ATTR_SOURCES = {
+    'all attributes': ('str', 'dex', 'int'),
+    'strength': ('str',),
+    'dexterity': ('dex',),
+    'intelligence': ('int',),
+    'strength and intelligence': ('str', 'int'),
+    'strength and dexterity': ('str', 'dex'),
+    'dexterity and intelligence': ('dex', 'int'),
+}
+_RES_RE = re.compile(r'^\+?(\d+(?:\.\d+)?)% to (.+)$')
+_ATTR_RE = re.compile(r'^\+?(\d+(?:\.\d+)?) to (.+)$')
+
+
+def _num(v):
+    v = round(float(v), 2)
+    return int(v) if v.is_integer() else v
+
+
+def resistance_source(label):
+    m = _RES_RE.match(label.strip())
+    if not m:
+        return None
+    info = RES_SOURCES.get(m.group(2).strip().lower())
+    return (float(m.group(1)),) + info if info else None
+
+
+def attribute_source(label):
+    m = _ATTR_RE.match(label.strip())
+    if not m:
+        return None
+    attrs = ATTR_SOURCES.get(m.group(2).strip().lower())
+    return (float(m.group(1)), attrs) if attrs else None
+
+
+def _extra(label, ident, roll, kind, sources=(), default=False, **more):
+    roll = _num(roll)
+    row = dict(label=label, id=ident, roll=roll, min=calc_min(roll, 80), kind=kind,
+               sources=list(sources), default=default)
+    row.update(more)
+    return row
+
+
+def pseudo_mods(mods):
+    """Pseudo totals built from the item's own modifier lines."""
+    res = {m['id']: resistance_source(m['label']) for m in mods if m.get('roll')}
+    res = {k: v for k, v in res.items() if v}
+    attrs = {m['id']: attribute_source(m['label']) for m in mods if m.get('roll')}
+    attrs = {k: v for k, v in attrs.items() if v}
+    out = []
+    ele_total, ele_sources, per_ele = 0.0, [], {e: [0.0, []] for e in _ELE}
+    chaos_total, chaos_sources = 0.0, []
+    for m in mods:
+        src = res.get(m['id'])
+        if not src:
+            continue
+        value, elements, chaos = src
+        if elements:
+            ele_total += value * len(elements)
+            ele_sources.append(m['id'])
+        for e in elements:
+            per_ele[e][0] += value
+            per_ele[e][1].append(m['id'])
+        if chaos:
+            chaos_total += value
+            chaos_sources.append(m['id'])
+    distinct_ele = sum(1 for e in _ELE if per_ele[e][1])
+    if ele_sources and (len(ele_sources) >= 2 or distinct_ele >= 2 or
+                        any(len(res[s][1]) >= 2 for s in ele_sources)):
+        out.append(_extra(f'+{_num(ele_total)}% total Elemental Resistance', PSEUDO_IDS['ele_res'],
+                          ele_total, 'pseudo', ele_sources, True, group='res'))
+    for e in _ELE:
+        total, sources = per_ele[e]
+        if len(sources) >= 2:
+            out.append(_extra(f'+{_num(total)}% total to {e.title()} Resistance', PSEUDO_IDS[e + '_res'],
+                              total, 'pseudo', sources, False, group='res'))
+    if len(chaos_sources) >= 2:
+        out.append(_extra(f'+{_num(chaos_total)}% total to Chaos Resistance', PSEUDO_IDS['chaos_res'],
+                          chaos_total, 'pseudo', chaos_sources, False, group='res'))
+    if ele_sources and chaos_sources:
+        total = ele_total + chaos_total
+        out.append(_extra(f'+{_num(total)}% total Resistance', PSEUDO_IDS['total_res'], total, 'pseudo',
+                          list(dict.fromkeys(ele_sources + chaos_sources)), False, group='res'))
+    attr_sources = [m for m in mods if m['id'] in attrs]
+    if attr_sources and (len(attr_sources) >= 2 or len(attrs[attr_sources[0]['id']][1]) == 3):
+        total = sum(attrs[m['id']][0] * len(attrs[m['id']][1]) for m in attr_sources)
+        out.append(_extra(f'+{_num(total)} total to Attributes', PSEUDO_IDS['attributes'], total, 'pseudo',
+                          [m['id'] for m in attr_sources], True, group='attr'))
+    life = [m for m in mods if m.get('roll') and re.match(r'^\+?\d+(?:\.\d+)? to maximum Life$', m['label'].strip())]
+    if life:
+        str_sources = [m for m in attr_sources if 'str' in attrs[m['id']][1]]
+        if str_sources:
+            total = sum(m['roll'] for m in life) + 2 * sum(attrs[m['id']][0] for m in str_sources)
+            out.append(_extra(f'+{_num(total)} total maximum Life', PSEUDO_IDS['life'], total, 'pseudo',
+                              [m['id'] for m in life + str_sources], False, group='life'))
+    mana = [m for m in mods if m.get('roll') and re.match(r'^\+?\d+(?:\.\d+)? to maximum Mana$', m['label'].strip())]
+    if mana:
+        int_sources = [m for m in attr_sources if 'int' in attrs[m['id']][1]]
+        if int_sources:
+            total = sum(m['roll'] for m in mana) + 2 * sum(attrs[m['id']][0] for m in int_sources)
+            out.append(_extra(f'+{_num(total)} total maximum Mana', PSEUDO_IDS['mana'], total, 'pseudo',
+                              [m['id'] for m in mana + int_sources], False, group='mana'))
+    return out
+
+
+def _damage_average(text):
+    text = re.sub(r'\([^)]*\)', '', text)
+    total, found = 0.0, False
+    for a, b in re.findall(r'(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)', text):
+        total += (float(a) + float(b)) / 2
+        found = True
+    return total if found else None
+
+
+def parse_properties(raw):
+    props = {}
+    for line in raw.replace('\r', '').splitlines():
+        line = line.strip()
+        m = re.match(r'^Quality(?: \([^)]*\))?:\s*\+?(\d+)%', line)
+        if m:
+            props['quality'] = int(m.group(1))
+            continue
+        m = re.match(r'^Sockets:\s*(.*)$', line)
+        if m:
+            props['sockets'] = len(re.findall(r'\bS\b', m.group(1)))
+            props['has_socket_line'] = True
+            continue
+        for key, name in (('ar', 'Armour'), ('ev', 'Evasion Rating'), ('es', 'Energy Shield'),
+                          ('ward', 'Runic Ward'), ('spirit', 'Spirit')):
+            m = re.match(r'^' + name + r'(?: \([^)]*\))?:\s*(\d+)', line)
+            if m:
+                props[key] = int(m.group(1))
+        m = re.match(r'^Attacks per Second(?: \([^)]*\))?:\s*(\d+(?:\.\d+)?)', line)
+        if m:
+            props['aps'] = float(m.group(1))
+        for key, name in (('phys', 'Physical Damage'), ('ele', 'Elemental Damage'), ('chaos', 'Chaos Damage')):
+            m = re.match(r'^' + name + r'(?: \([^)]*\))?:\s*(.+)$', line)
+            if m:
+                avg = _damage_average(m.group(1))
+                if avg:
+                    props[key] = avg
+    return props
+
+
+def max_sockets(item_class, name, base):
+    for key in (name, base):
+        if key in UNIQUE_SOCKETS:
+            return UNIQUE_SOCKETS[key]
+    return MAX_SOCKETS.get(item_class, 0)
+
+
+def property_filters(item, raw, item_class):
+    """Defence, DPS and socket filters, with current and 'potential' (20% quality / max sockets) values."""
+    props = parse_properties(raw)
+    lines = [l.strip() for l in raw.replace('\r', '').splitlines()]
+    modifiable = not any(l in ('Corrupted', 'Mirrored', 'Sanctified') for l in lines)
+    quality = props.get('quality', 0)
+    item['quality'] = quality
+    item['modifiable'] = modifiable
+    q20 = modifiable and quality < TARGET_QUALITY
+    factor = (1 + TARGET_QUALITY / 100) / (1 + quality / 100) if q20 else 1.0
+    out = []
+    if item_class in ARMOUR_CLASSES:
+        for key, name in (('ar', 'Armour'), ('ev', 'Evasion Rating'), ('es', 'Energy Shield')):
+            if props.get(key):
+                cur = props[key]
+                pot = math.floor(cur * factor + 1e-9)
+                out.append(_extra(f'{name}: {cur}', EQUIP_IDS[key], cur, 'property', default=True,
+                                  current=cur, potential=pot, scales=True))
+    if item_class in WEAPON_CLASSES and props.get('aps'):
+        aps = props['aps']
+        phys = props.get('phys', 0.0) * aps
+        ele = props.get('ele', 0.0) * aps
+        chaos = props.get('chaos', 0.0) * aps
+        total = phys + ele + chaos
+        if total > 0:
+            pot_phys = math.floor(props.get('phys', 0.0) * factor + 1e-9) * aps if q20 else phys
+            out.append(_extra(f'DPS: {total:.1f}', EQUIP_IDS['dps'], math.floor(total * 10) / 10, 'property',
+                              default=True, current=math.floor(total * 10) / 10,
+                              potential=math.floor((pot_phys + ele + chaos) * 10) / 10, scales=bool(phys)))
+        if phys > 0:
+            out.append(_extra(f'Physical DPS: {phys:.1f}', EQUIP_IDS['pdps'], math.floor(phys * 10) / 10, 'property',
+                              default=ele > 0 and phys / total >= 0.67, current=math.floor(phys * 10) / 10,
+                              potential=math.floor(math.floor(props['phys'] * factor + 1e-9) * aps * 10) / 10,
+                              scales=True))
+        if ele > 0:
+            v = math.floor(ele * 10) / 10
+            out.append(_extra(f'Elemental DPS: {ele:.1f}', EQUIP_IDS['edps'], v, 'property',
+                              default=ele / total >= 0.15 and phys > 0, current=v, potential=v, scales=False))
+    sockets = props.get('sockets', 0)
+    top = max_sockets(item_class, item.get('name', ''), item.get('base', ''))
+    potential = max(sockets, top) if modifiable else sockets
+    if item_class in MAX_SOCKETS or sockets:
+        if potential > 0 or sockets > 0:
+            out.append(_extra(f'Augment Sockets: {sockets}', EQUIP_IDS['sockets'], sockets, 'property',
+                              default=False, current=sockets, potential=potential, scales=False,
+                              potential_default=potential > sockets))
+            item['sockets'] = sockets
+            item['potential_sockets'] = potential
+    item['quality_potential'] = bool(q20 and any(p.get('scales') and p['potential'] != p['current'] for p in out))
+    return out
+
 def parse(raw):
     if not valid(raw):
         raise ValueError(f"No item found. Select an English item and press {active_hotkey}.")
@@ -1255,6 +1676,10 @@ def parse(raw):
     if names and (re.fullmatch(r'Uncut (Skill|Support|Spirit) Gem(?: \(Level \d+\))?', names[-1]) or
                   re.match(r'Item Class: (?:Skill|Support|Spirit|Meta) Gems?$', header[0])):
         rarity = 'Gem'
+    # Socketables (runes, soul cores, idols) are "Item Class: Augment"; price them like currency.
+    socketable = item_class == 'Augment'
+    if socketable and rarity in ('Normal', 'Currency'):
+        rarity = 'Currency'
     if rarity not in ['Rare', 'Magic', 'Unique', 'Normal', 'Currency', 'Gem'] or not names or len(names) > 2:
         raise ValueError("Use gear, a gem or currency.")
     if 'Unidentified' in raw.splitlines() and rarity == 'Unique':
@@ -1264,6 +1689,8 @@ def parse(raw):
     if rarity == 'Normal' and names[-1].startswith('Superior '):
         names[-1] = names[-1][9:]
     item = dict(name=names[0], base=names[-1], rarity=rarity, mods=[])
+    if socketable:
+        item['socketable'] = True
     if item_class in CATEGORIES:
         item['category'], item['category_label'] = CATEGORIES[item_class]
     ilvl_m = re.search(r'(?m)^Item Level:\s*(\d+)', raw)
@@ -1282,7 +1709,7 @@ def parse(raw):
         item['mods'] = mods
         if unmatched:
             item['unmatched'] = unmatched
-    elif rarity == 'Unique' and len(parts) > 1:
+    elif rarity in ('Unique', 'Normal') and len(parts) > 1:
         has_mod_lines = any(
             line.strip() and not line.strip().startswith('{') and not META_LINE.match(line.strip())
             and not line.strip().startswith('"')
@@ -1298,23 +1725,90 @@ def parse(raw):
                         item['unmatched'] = unmatched
             except ValueError:
                 pass
+    if rarity in ('Rare', 'Magic', 'Unique', 'Normal') and item_class:
+        item['item_class'] = item_class
+        extras = pseudo_mods(item['mods']) + property_filters(item, raw, item_class)
+        if extras:
+            item['extras'] = extras
     return item
 
 
-def currency(name, league):
-    data = request(NINJA+urlencode(dict(league=league,type='Currency'),quote_via=quote))
-    core = data['core']
+# poe.ninja PoE2 exchange categories that list socketables (verified against the live API).
+SOCKETABLE_CATEGORIES = ('Runes', 'SoulCores', 'Idols')
+
+
+def _ninja_overview(league, category):
+    return request(NINJA+urlencode(dict(league=league,type=category),quote_via=quote))
+
+
+def _ninja_quote(data, name):
+    '''Return (ident, value in primary currency, rates) for an item name, or None.'''
+    core = data.get('core') or {}
     if not isinstance(core.get('rates'),dict) or not core.get('primary'):
-        raise ValueError("Currency · Missing exchange rates for this league.")
+        return None
     ident = next((x.get('id') for x in (data.get('items') or [])+(core.get('items') or [])
                   if isinstance(x,dict) and x.get('name')==name),None)
+    if not ident:
+        return None
     rates = {**core['rates'],core['primary']:1}
     rates = {k:v for k,v in rates.items() if isinstance(v,(int,float)) and v>0}
     value = 1/rates[ident] if ident in rates else next(
-        (x.get('primaryValue') for x in data.get('lines') or [] if isinstance(x,dict) and ident and x.get('id')==ident),None)
-    if not value:
-        raise ValueError("No poe.ninja currency quote for this item and league.")
-    return dict(source="poe.ninja · per unit",quotes=[quote_line(k,value*r) for k,r in rates.items() if k!=ident],rows=[f"{value*r:,.5g} {k}" for k,r in rates.items() if k!=ident])
+        (x.get('primaryValue') for x in data.get('lines') or [] if isinstance(x,dict) and x.get('id')==ident),None)
+    if not isinstance(value,(int,float)) or value <= 0:
+        return None
+    return ident, value, rates
+
+
+def _quote_result(ident, value, rates, source):
+    return dict(source=source,quotes=[quote_line(k,value*r) for k,r in rates.items() if k!=ident],rows=[f"{value*r:,.5g} {k}" for k,r in rates.items() if k!=ident])
+
+
+def trade_name_quote(name, league):
+    '''Fallback: lowest online trade listings for an item searched by its base type name.'''
+    q = dict(status={'option':'available'}, type=name, stats=[dict(type='and', filters=[])])
+    result = request(TRADE + 'search/poe2/' + quote(league, safe=''), dict(query=q, sort={'price': 'asc'}), 180)
+    ids = (result.get('result') or [])[:10]
+    if not ids:
+        return None
+    url = TRADE + 'fetch/' + ','.join(ids) + '?' + urlencode({'query': result['id'], 'realm': 'poe2'})
+    groups = defaultdict(list)
+    for entry in request(url, ttl=180).get('result') or []:
+        p = (entry or {}).get('listing', {}).get('price') if isinstance(entry, dict) else None
+        if isinstance(p, dict) and p.get('currency') and isinstance(p.get('amount'), (int, float)) and p['amount'] > 0:
+            groups[p['currency']].append(p['amount'])
+    if not groups:
+        return None
+    return dict(source="Trade · lowest listings · median",
+                quotes=[quote_line(k, median(v), v) for k, v in sorted(groups.items(), key=lambda x: -len(x[1]))],
+                rows=[f"{median(v):g} {k}  ·  {min(v):g}–{max(v):g}  (n={len(v)})" for k, v in sorted(groups.items(), key=lambda x: -len(x[1]))],
+                total=match_total(result), sample=sum(map(len, groups.values())))
+
+
+def currency(name, league, socketable=False):
+    categories = ('Currency',) + (SOCKETABLE_CATEGORIES if socketable else ())
+    saw_rates = False
+    for category in categories:
+        try:
+            data = _ninja_overview(league, category)
+        except (ValueError, KeyError, TypeError):
+            continue
+        core = data.get('core') if isinstance(data, dict) else None
+        if isinstance(core, dict) and isinstance(core.get('rates'), dict) and core.get('primary'):
+            saw_rates = True
+        found = _ninja_quote(data, name) if isinstance(data, dict) else None
+        if found:
+            return _quote_result(*found, "poe.ninja · per unit")
+    if socketable:
+        try:
+            fallback = trade_name_quote(name, league)
+        except (ValueError, KeyError, TypeError):
+            fallback = None
+        if fallback:
+            return fallback
+        raise ValueError("No poe.ninja or trade quote for this rune and league.")
+    if not saw_rates:
+        raise ValueError("Currency · Missing exchange rates for this league.")
+    raise ValueError("No poe.ninja currency quote for this item and league.")
 
 
 def priority(mod):
@@ -1365,6 +1859,10 @@ def parse_options(selected):
             use_ilvl=bool(selected.get('use_ilvl', False)),
             corrupted=corrupted,
             status=status,
+            props=selected.get('props') if isinstance(selected.get('props'), dict) else None,
+            pseudo=selected.get('pseudo') is not False,
+            potential_quality=selected.get('potential_quality') is not False,
+            potential_sockets=bool(selected.get('potential_sockets', False)),
         )
     mod_ids = list(selected) if isinstance(selected, (list, tuple, set)) else []
     return dict(
@@ -1375,7 +1873,55 @@ def parse_options(selected):
         use_ilvl=False,
         corrupted='any',
         status='available',
+        props=None,
+        pseudo=True,
+        potential_quality=True,
+        potential_sockets=False,
     )
+
+
+def extra_roll(e, opts):
+    if e['kind'] != 'property':
+        return e.get('roll')
+    if e['id'] == EQUIP_IDS['sockets']:
+        return e['potential'] if opts.get('potential_sockets') else e['current']
+    if opts.get('potential_quality', True) and e.get('scales'):
+        return e.get('potential', e.get('roll'))
+    return e.get('current', e.get('roll'))
+
+
+def extra_bounds(item, opts, auto, percent):
+    """Selected pseudo/property filters -> {id: minimum}."""
+    extras = item.get('extras') or []
+    by_id = {e['id']: e for e in extras}
+    chosen = {}
+    if auto or opts.get('props') is None:
+        for e in extras:
+            if e['kind'] == 'pseudo':
+                if opts.get('pseudo', True) and e.get('default'):
+                    chosen[e['id']] = None
+            elif e['id'] == EQUIP_IDS['sockets']:
+                if opts.get('potential_sockets') and e.get('potential', 0) > 0:
+                    chosen[e['id']] = None
+            elif e.get('default'):
+                chosen[e['id']] = None
+    else:
+        for ident in opts['props']:
+            if ident in by_id:
+                chosen[ident] = opts['props'][ident]
+    out = {}
+    for ident, custom in chosen.items():
+        e = by_id[ident]
+        roll = extra_roll(e, opts)
+        if custom is not None and not auto:
+            out[ident] = custom
+        elif e['id'] == EQUIP_IDS['sockets']:
+            out[ident] = roll
+        elif percent == 80 and roll == e.get('roll'):
+            out[ident] = e['min']
+        else:
+            out[ident] = calc_min(roll, percent)
+    return out
 
 
 def plans(item, selected, auto):
@@ -1403,15 +1949,36 @@ def plans(item, selected, auto):
         candidates = [(mods, opts['percent'], opts['status'])]
 
     seen = set()
+    extras_by_id = {e['id']: e for e in item.get('extras') or []}
     for chosen, percent, status in candidates:
         bounds = {}
+        extra_sel = extra_bounds(item, opts, auto, percent)
+        if not auto and opts['custom_mins'] is not None:
+            for ident in opts['mod_ids']:
+                if ident in extras_by_id and ident not in extra_sel:
+                    extra_sel[ident] = opts['custom_mins'].get(ident)
+        if not auto and opts.get('props') is None:
+            picked = set(opts['mod_ids'])
+            for ident in list(extra_sel):
+                e = extras_by_id.get(ident)
+                if e and e['kind'] == 'pseudo' and ident not in picked and picked.intersection(e.get('sources', [])):
+                    del extra_sel[ident]
+        covered = set()
+        for ident in extra_sel:
+            e = extras_by_id.get(ident)
+            if e and e['kind'] == 'pseudo':
+                covered.update(e.get('sources', []))
+        chosen = [m for m in chosen if m['id'] not in covered and m['id'] not in extras_by_id]
         for m in chosen:
             if not auto and opts['custom_mins'] is not None and m['id'] in opts['custom_mins']:
                 bounds[m['id']] = opts['custom_mins'][m['id']]
+            elif is_range_mod(m):
+                bounds[m['id']] = range_query_min(m['lo'], m['hi'], percent)
             elif percent == 80 and 'min' in m:
                 bounds[m['id']] = m['min']
             else:
                 bounds[m['id']] = calc_min(m.get('roll'), percent)
+        bounds.update(extra_sel)
         if auto:
             use_base = not (is_rare_or_magic and bounds and item.get('category'))
         elif opts['match_base'] is not None:
@@ -1439,7 +2006,9 @@ def plans(item, selected, auto):
                 match = "Same base"
         if status == 'any':
             match = "Offline possible · " + match
-        step_opts = dict(match_base=use_base, use_ilvl=use_ilvl, corrupted=corrupted, status=status, percent=percent)
+        step_opts = dict(match_base=use_base, use_ilvl=use_ilvl, corrupted=corrupted, status=status, percent=percent,
+                         pseudo=opts.get('pseudo', True), potential_quality=opts.get('potential_quality', True),
+                         potential_sockets=opts.get('potential_sockets', False))
         yield status, bounds, match, step_opts
 
 
@@ -1506,7 +2075,12 @@ def summarize_listed_item(it):
 def trade_rows(item, league, status, bounds, opts=None):
     opts = opts or {}
     filters = []
+    equipment = {}
     for stat, minimum in bounds.items():
+        if stat.startswith('equipment.'):
+            if minimum is not None and minimum > 0:
+                equipment[stat.split('.', 1)[1]] = {'min': minimum}
+            continue
         f = dict(id=stat)
         if minimum is not None:
             f['value'] = {'min': minimum}
@@ -1521,6 +2095,8 @@ def trade_rows(item, league, status, bounds, opts=None):
     if opts.get('use_ilvl') and item.get('ilvl'):
         type_f['ilvl'] = {'min': item['ilvl']}
     q['filters'] = {'type_filters': {'filters': type_f}}
+    if equipment:
+        q['filters']['equipment_filters'] = {'filters': equipment}
     if opts.get('corrupted') in ('true', 'false'):
         q['filters']['misc_filters'] = {'filters': {'corrupted': {'option': opts['corrupted']}}}
     if item['rarity'] == 'Gem':
@@ -1561,15 +2137,32 @@ def format_mod_bound(mod, minimum):
     if minimum is None:
         return mod['label']
     if mod['label'].count('#') == 0 and len(re.findall(r'\d+(?:\.\d+)?', mod['label'])) >= 2 and ' to ' in mod['label'].lower():
+        if is_range_mod(mod):
+            a, b = scaled_range(mod['lo'], mod['hi'], range_scale_for_min(mod['lo'], mod['hi'], minimum))
+            return f"{mod['label']} · min {a} to {b} (avg ≥ {minimum})"
         return f"Avg ≥ {minimum} · {mod['label']}"
     return 'Min ' + re.sub(r'\d+(?:\.\d+)?', str(minimum), mod['label'], count=1)
+
+
+def format_extra_bound(e, minimum, opts):
+    text = e['label']
+    if e['kind'] == 'property':
+        roll = extra_roll(e, opts)
+        if e['id'] == EQUIP_IDS['sockets']:
+            text = f"Augment Sockets: {roll}" + (' (potential)' if opts.get('potential_sockets') else '')
+        else:
+            name = e['label'].split(':')[0]
+            text = f"{name}: {roll}"
+            if opts.get('potential_quality', True) and e.get('scales') and roll != e.get('current'):
+                text += ' (at 20% quality)'
+    return text if minimum is None else f"{text} · ≥ {minimum}"
 
 
 def price(item, league, selected, auto=False):
     if league not in leagues():
         raise ValueError("Refresh the league list.")
     if item['rarity'] == 'Currency':
-        return currency(item['name'], league)
+        return currency(item['name'], league, bool(item.get('socketable')))
     for attempt, (status, bounds, match, step_opts) in enumerate(plans(item, selected, auto), 1):
         summary = trade_rows(item, league, status, bounds, step_opts)
         scope = item['base'] if (step_opts['match_base'] or not item.get('category')) else f"Any {item.get('category_label', item['base'])}"
@@ -1578,6 +2171,9 @@ def price(item, league, selected, auto=False):
             for m in item['mods']:
                 if m['id'] in bounds:
                     details.append(format_mod_bound(m, bounds[m['id']]))
+            for e in item.get('extras') or []:
+                if e['id'] in bounds:
+                    details.append(format_extra_bound(e, bounds[e['id']], step_opts))
             if item['rarity'] == 'Unique' and not bounds:
                 details.append('All rolls and variants')
             if item['rarity'] in ('Rare', 'Magic') and not bounds:
@@ -1761,7 +2357,8 @@ async def monitor(plugin):
             plugin.frame=await asyncio.to_thread(shot[1].read_bytes)
             plugin.serial+=1
             plugin.last='Reading Runeshape rewards…'
-            await decky.emit('screenshot',plugin.serial,len(plugin.frame))
+            generation=plugin.begin_busy()
+            await decky.emit('screenshot',plugin.serial,len(plugin.frame),generation)
         except OSError:
             plugin.last='Cannot read Steam screenshot.'
 
@@ -1775,6 +2372,30 @@ class Plugin:
     last=''
     history=[]
     since=0
+
+    ui_generation=0
+    busy_generation=None
+    busy_until=0.0
+    dismissed_at=None
+    modal_open=False
+
+    def begin_busy(self):
+        """Mark a check/scan as in progress; returns the generation it belongs to."""
+        self.busy_generation=self.ui_generation
+        self.busy_until=time.monotonic()+UI_BUSY_TIMEOUT
+        return self.ui_generation
+
+    def end_busy(self, generation=None):
+        if generation is None or generation==self.busy_generation:
+            self.busy_generation=None
+
+    def dismiss(self):
+        """Hotkey pressed while our UI is visible or loading: close it and drop pending results."""
+        self.ui_generation+=1
+        self.busy_generation=None
+        self.modal_open=False
+        self.dismissed_at=time.monotonic()
+        self.hide()
 
     def hide(self):
         if self.timer:
@@ -1838,53 +2459,87 @@ class Plugin:
         part=await asyncio.to_thread(read_part)
         return base64.b64encode(part).decode('ascii') if part else ''
 
-    async def scan_runeshape(self,display_name=None):
+    async def scan_runeshape(self,display_name=None,generation=None):
         import decky
+        touch_activity()
+        if generation is None:
+            generation=self.begin_busy()
         self.hide()
         self.last='Capturing Runeshape screen…'
         data=await asyncio.to_thread(capture_frame,display_name)
+        if not ui_current(self, generation):
+            return False
         if not data:
             self.last='Direct capture unavailable. Enable Steam + R1 fallback below.'
             self.display([],'Runeshape','Direct capture unavailable. Enable Steam + R1 fallback in ExileDeck.',6)
+            self.end_busy(generation)
             return False
         self.frame=data
         self.serial+=1
         self.last='Reading Runeshape rewards…'
-        await decky.emit('screenshot',self.serial,len(self.frame))
+        await decky.emit('screenshot',self.serial,len(self.frame),generation)
         return True
 
     async def hide_overlay(self):
         self.hide()
 
-    async def show_quote(self,item,result,league):
+    async def set_overlay_open(self, opened):
+        """Frontend reports whether the price-check modal is showing, so a hotkey can close it."""
+        self.modal_open = opened is True
+        return self.modal_open
+
+    async def set_ui_busy(self, busy, generation=None):
+        """Frontend reports a price check / Runeshape scan starting or finishing (loading state)."""
+        if busy is True:
+            if ui_current(self, generation):
+                self.busy_generation=self.ui_generation
+                self.busy_until=time.monotonic()+UI_BUSY_TIMEOUT
+        else:
+            self.end_busy(generation)
+        return ui_busy(self)
+
+    async def ui_is_current(self, generation=None):
+        """Frontend asks whether results from generation may still be shown."""
+        return ui_current(self, generation)
+
+    async def show_quote(self,item,result,league,generation=None):
+        if not ui_current(self, generation):
+            return
         if not self.history:
             self.last=''
         card=dict(item=item,result=result,league=league)
         self.display([],item['name'],'',duration=13,card=card)
+        self.end_busy(generation)
 
-    async def show(self,title,message):
+    async def show(self,title,message,generation=None):
+        if not ui_current(self, generation):
+            return
         self.history=[]
         self.last=str(title)[:50]+' · '+str(message)[:150]
         self.display([],str(title)[:50],str(message)[:150])
+        self.end_busy(generation)
 
-    async def rewards(self,serial,rows,league):
-        if serial!=self.serial:
+    async def rewards(self,serial,rows,league,generation=None):
+        touch_activity()
+        if serial!=self.serial or not ui_current(self, generation):
             return
         self.history=[]
         if not rows:
             self.last='No Runeshape rows detected.'
             self.display([],'Runeshape','No Runeshape reward rows detected on screen.',5)
+            self.end_busy(generation)
             return
         async with lock:
             info=await asyncio.to_thread(league_info)
             if league not in info['leagues']:
                 league=info['leagues'][0]
             result=await asyncio.to_thread(reward_prices,rows[:20],league)
-        if serial!=self.serial:
+        if serial!=self.serial or not ui_current(self, generation):
             return
         self.history=result['entries']
         self.last=league+' · '+(result['warning'] or 'Stack totals · gold = highest priced')
         self.display(self.history,'ExileDeck',self.last,15)
+        self.end_busy(generation)
 
     async def set_hotkey(self,key):
         global active_hotkey
@@ -1899,6 +2554,7 @@ class Plugin:
         return active_rune_hotkey
 
     async def query(self,action,raw,league,selected):
+        touch_activity()
         if not ICON_DATA and time.monotonic()-_last_icon_try>30:
             self.icons_task=asyncio.create_task(asyncio.to_thread(prefetch_common_icons))
         async with lock:

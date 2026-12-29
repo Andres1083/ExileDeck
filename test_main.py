@@ -1,4 +1,4 @@
-import unittest
+import unittest, time, types
 from unittest.mock import patch
 import main
 
@@ -451,3 +451,426 @@ class OverlayTests(unittest.TestCase):
 
 
 
+
+
+STATS_FIXTURE = {'result': [
+    {'id': 'explicit', 'entries': [
+        {'id': 'explicit.stat_3372524247', 'text': '#% to Fire Resistance'},
+        {'id': 'explicit.stat_4220027924', 'text': '#% to Cold Resistance'},
+        {'id': 'explicit.stat_1671376347', 'text': '#% to Lightning Resistance'},
+        {'id': 'explicit.stat_4277795662', 'text': '#% to Cold and Lightning Resistances'},
+        {'id': 'explicit.stat_2923486259', 'text': '#% to Chaos Resistance'},
+        {'id': 'explicit.stat_4080418644', 'text': '# to Strength'},
+        {'id': 'explicit.stat_3261801346', 'text': '# to Dexterity'},
+        {'id': 'explicit.stat_1379411836', 'text': '# to all Attributes'},
+        {'id': 'explicit.stat_3299347043', 'text': '# to maximum Life'},
+        {'id': 'explicit.stat_life2', 'text': '#% increased Movement Speed'},
+    ]},
+    {'id': 'implicit', 'entries': []},
+]}
+
+GLOVES = (
+    "Item Class: Gloves\nRarity: Rare\nDoom Grip\nVaal Gauntlets\n--------\n"
+    "Quality: +5% (augmented)\nArmour: 120\nEvasion Rating: 110\n--------\n"
+    "Item Level: 80\n--------\nSockets: S\n--------\n"
+    "+25% to Fire Resistance\n+30% to Cold and Lightning Resistances\n+15% to Chaos Resistance\n"
+    "+20 to Strength\n+15 to all Attributes\n+80 to maximum Life\n--------\nCorrupted\n"
+)
+
+BOW = (
+    "Item Class: Bows\nRarity: Rare\nDoom Bow\nExpert Dualstring Bow\n--------\n"
+    "Quality: +0%\nPhysical Damage: 50-100\nElemental Damage: 10-20, 5-30\n"
+    "Critical Hit Chance: 5.00%\nAttacks per Second: 1.20\n--------\nItem Level: 80\n"
+)
+
+
+def trade_reply():
+    return [
+        {'result': ['1'], 'total': 1, 'id': 'q'},
+        {'result': [{'listing': {'price': {'currency': 'exalted', 'amount': 5}}}]},
+    ]
+
+
+class FeedbackTests(unittest.TestCase):
+    def parse(self, raw):
+        with patch('main.request', return_value=STATS_FIXTURE):
+            return main.parse(raw)
+
+    def extras(self, item):
+        return {e['id']: e for e in item.get('extras', [])}
+
+    def search(self, raw, selected, auto):
+        with patch('main.request', return_value=STATS_FIXTURE):
+            item = main.parse(raw)
+        with patch('main.leagues', return_value=['Standard']), \
+             patch('main.request', side_effect=trade_reply()) as req:
+            res = main.price(item, 'Standard', selected, auto=auto)
+        return res, req.call_args_list[0].args[1]['query']
+
+    def test_pseudo_totals(self):
+        ex = self.extras(self.parse(GLOVES))
+        # 25 fire + 30 cold + 30 lightning = 85
+        self.assertEqual(ex['pseudo.pseudo_total_elemental_resistance']['roll'], 85)
+        self.assertTrue(ex['pseudo.pseudo_total_elemental_resistance']['default'])
+        # + chaos 15
+        self.assertEqual(ex['pseudo.pseudo_total_resistance']['roll'], 100)
+        # 20 str + 15 to all attributes x3 = 65
+        self.assertEqual(ex['pseudo.pseudo_total_attributes']['roll'], 65)
+        # 80 life + 2 x (20 + 15) strength
+        self.assertEqual(ex['pseudo.pseudo_total_life']['roll'], 150)
+        self.assertFalse(ex['pseudo.pseudo_total_life']['default'])
+
+    def test_single_resistance_has_no_pseudo(self):
+        item = self.parse("Item Class: Rings\nRarity: Rare\nA\nGold Ring\n--------\n+25% to Fire Resistance\n")
+        self.assertNotIn('pseudo.pseudo_total_elemental_resistance', self.extras(item))
+
+    def test_minion_resistance_is_not_counted(self):
+        self.assertIsNone(main.resistance_source('Minions have +10% to all Elemental Resistances'))
+        self.assertIsNone(main.resistance_source('+2% to Maximum Fire Resistance'))
+
+    def test_armour_defences_and_potential_quality(self):
+        item = self.parse(GLOVES)
+        ex = self.extras(item)
+        self.assertEqual(ex['equipment.ar']['current'], 120)
+        # corrupted item cannot gain quality
+        self.assertEqual(ex['equipment.ar']['potential'], 120)
+        self.assertFalse(item['quality_potential'])
+        clean = self.parse(GLOVES.replace("--------\nCorrupted\n", "") + "")
+        ex = self.extras(clean)
+        # 120 at 5% -> 120 / 1.05 * 1.2 = 137.1
+        self.assertEqual(ex['equipment.ar']['potential'], 137)
+        self.assertEqual(ex['equipment.ev']['potential'], 125)
+        self.assertTrue(clean['quality_potential'])
+        self.assertEqual(clean['sockets'], 1)
+        self.assertEqual(clean['potential_sockets'], 1)
+
+    def test_weapon_dps(self):
+        item = self.parse(BOW)
+        ex = self.extras(item)
+        self.assertEqual(ex['equipment.pdps']['current'], 90)
+        self.assertEqual(ex['equipment.edps']['current'], 39)
+        self.assertEqual(ex['equipment.dps']['current'], 129)
+        # physical scales with quality: floor(75 * 1.2) * 1.2 = 108
+        self.assertEqual(ex['equipment.pdps']['potential'], 108)
+        self.assertEqual(ex['equipment.edps']['potential'], 39)
+        self.assertEqual(ex['equipment.dps']['potential'], 147)
+        self.assertEqual(item['sockets'], 0)
+        self.assertEqual(item['potential_sockets'], 2)
+
+    def test_auto_query_uses_pseudos_and_equipment_filters(self):
+        raw = GLOVES.replace("--------\nCorrupted\n", "")
+        res, q = self.search(raw, [], True)
+        ids = [f['id'] for f in q['stats'][0]['filters']]
+        self.assertIn('pseudo.pseudo_total_elemental_resistance', ids)
+        self.assertIn('pseudo.pseudo_total_attributes', ids)
+        self.assertNotIn('explicit.stat_3372524247', ids)
+        self.assertNotIn('explicit.stat_4080418644', ids)
+        eq = q['filters']['equipment_filters']['filters']
+        self.assertEqual(eq['ar'], {'min': 109})
+        self.assertEqual(eq['ev'], {'min': 100})
+        self.assertNotIn('rune_sockets', eq)
+
+    def test_manual_individual_mods_and_current_quality(self):
+        raw = GLOVES.replace("--------\nCorrupted\n", "")
+        opts = dict(mods=['explicit.stat_3372524247'], props={}, pseudo=False,
+                    potential_quality=False, potential_sockets=False, percent=100)
+        res, q = self.search(raw, opts, False)
+        self.assertEqual(q['stats'][0]['filters'], [{'id': 'explicit.stat_3372524247', 'value': {'min': 25}}])
+        self.assertNotIn('equipment_filters', q['filters'])
+
+    def test_manual_potential_sockets_and_custom_property_min(self):
+        opts = dict(mods=[], props={'equipment.dps': 120, 'equipment.rune_sockets': 2},
+                    potential_quality=True, potential_sockets=True, percent=80)
+        res, q = self.search(BOW, opts, False)
+        eq = q['filters']['equipment_filters']['filters']
+        self.assertEqual(eq['dps'], {'min': 120})
+        self.assertEqual(eq['rune_sockets'], {'min': 2})
+        self.assertEqual(q['stats'][0]['filters'], [])
+
+    def test_panel_manual_keeps_explicitly_picked_resistance(self):
+        raw = GLOVES.replace("--------\nCorrupted\n", "")
+        res, q = self.search(raw, ['explicit.stat_3372524247'], False)
+        ids = [f['id'] for f in q['stats'][0]['filters']]
+        self.assertIn('explicit.stat_3372524247', ids)
+        self.assertNotIn('pseudo.pseudo_total_elemental_resistance', ids)
+
+
+class IdleMemoryTests(unittest.TestCase):
+    def test_release_after_idle(self):
+        main.cache[('u', 'null')] = (1e18, {'result': []})
+        main.ICON_DATA['x'] = 'data:'
+        try:
+            main.touch_activity()
+            self.assertFalse(main.release_idle_memory())
+            self.assertTrue(main.cache)
+            self.assertTrue(main.release_idle_memory(main.time.monotonic() + main.IDLE_RELEASE_SECONDS + 1))
+            self.assertEqual(main.cache, {})
+            self.assertEqual(main.ICON_DATA, {})
+        finally:
+            main.cache.clear()
+            main.ICON_DATA.clear()
+            main.touch_activity()
+
+
+RANGE_STATS = {'result': [
+    {'id': 'explicit', 'entries': [
+        {'id': 'explicit.lightning', 'text': 'Adds # to # Lightning Damage to Attacks'},
+        {'id': 'explicit.life', 'text': '# to maximum Life'},
+    ]},
+]}
+
+RANGE_ITEM = (
+    "Item Class: Gloves\nRarity: Rare\nStorm Grip\nVaal Gauntlets\n--------\n"
+    "Adds 6(1-6) to 222(180-230) Lightning Damage to Attacks\n+98 to maximum Life\n"
+)
+
+
+class RangeModTests(unittest.TestCase):
+    def parse(self):
+        with patch('main.request', return_value=RANGE_STATS):
+            return main.parse(RANGE_ITEM)
+
+    def test_two_value_mod_keeps_ends_and_average(self):
+        mods = {m['id']: m for m in self.parse()['mods']}
+        light = mods['explicit.lightning']
+        self.assertEqual((light['lo'], light['hi']), (6, 222))
+        self.assertEqual(light['roll'], 114)  # trade stores (6 + 222) / 2
+        self.assertEqual(light['min'], 91)    # old single value: floor(114 * 80%)
+        self.assertNotIn('lo', mods['explicit.life'])
+
+    def test_default_display_and_query(self):
+        self.assertEqual(main.scaled_range(6, 222, 80), (5, 178))
+        self.assertEqual(main.range_query_min(6, 222, 80), 91)
+        # Query min never exceeds the average of the shown range.
+        for pct in range(5, 101, 5):
+            a, b = main.scaled_range(6, 222, pct)
+            q = main.range_query_min(6, 222, pct)
+            self.assertLessEqual(q, (a + b) / 2)
+            self.assertLessEqual(a, b)
+
+    def test_scaling_steps_are_proportional(self):
+        self.assertEqual(main.scaled_range(6, 222, 75), (5, 167))
+        self.assertEqual(main.scaled_range(6, 222, 100), (6, 222))
+        self.assertIsNone(main.range_query_min(6, 222, 0))
+        self.assertIsNone(main.range_query_min(6, 222, None))
+
+    def test_scale_recovery_prefers_percent(self):
+        self.assertEqual(main.range_scale_for_min(6, 222, 91, 80), 80)
+        self.assertIsNone(main.range_scale_for_min(6, 222, None, 80))
+
+    def test_backend_default_bounds_use_shown_range(self):
+        item = self.parse()
+        light = next(m for m in item['mods'] if m['id'] == 'explicit.lightning')
+        steps = list(main.plans(item, ['explicit.lightning'], False))
+        self.assertEqual(steps[0][1]['explicit.lightning'], main.range_query_min(light['lo'], light['hi'], 80))
+        steps = list(main.plans(item, {'mods': ['explicit.lightning'], 'percent': 60}, False))
+        self.assertEqual(steps[0][1]['explicit.lightning'], main.range_query_min(6, 222, 60))
+
+    def test_details_show_range(self):
+        item = self.parse()
+        light = next(m for m in item['mods'] if m['id'] == 'explicit.lightning')
+        self.assertEqual(main.format_mod_bound(light, 91), 'Adds 6 to 222 Lightning Damage to Attacks · min 5 to 178 (avg ≥ 91)')
+        life = next(m for m in item['mods'] if m['id'] == 'explicit.life')
+        self.assertEqual(main.format_mod_bound(life, 78), 'Min +78 to maximum Life')
+
+
+class HotkeyToggleTests(unittest.TestCase):
+    def test_hotkey_closes_open_overlay(self):
+        for hit in ('item', 'rune'):
+            self.assertEqual(main.hotkey_action(hit, True, True), 'close')
+            self.assertEqual(main.hotkey_action(hit, True, False), 'close')
+
+    def test_hotkey_scans_only_when_closed_and_focused(self):
+        self.assertEqual(main.hotkey_action('item', False, True), 'item')
+        self.assertEqual(main.hotkey_action('rune', False, True), 'rune')
+        self.assertIsNone(main.hotkey_action('item', False, False))
+        self.assertIsNone(main.hotkey_action(None, True, True))
+
+    def test_overlay_open_sources(self):
+        p = main.Plugin()
+        self.assertFalse(main.overlay_open(p))
+        p.modal_open = True
+        self.assertTrue(main.overlay_open(p))
+        p.modal_open = False
+        p.panel = object()
+        self.assertTrue(main.overlay_open(p))
+
+    def test_set_overlay_open(self):
+        import asyncio
+        p = main.Plugin()
+        self.assertTrue(asyncio.run(p.set_overlay_open(True)))
+        self.assertTrue(main.overlay_open(p))
+        self.assertFalse(asyncio.run(p.set_overlay_open(False)))
+        self.assertFalse(main.overlay_open(p))
+
+
+def _overview(primary='divine', rates=None, items=(), lines=()):
+    return {'core': {'primary': primary, 'rates': rates if rates is not None else {'exalted': 400, 'chaos': 20}},
+            'items': [{'id': i, 'name': n} for i, n in items], 'lines': list(lines)}
+
+
+class SocketablePriceTests(unittest.TestCase):
+    RUNE = "Item Class: Augment\nRarity: Currency\nLesser Iron Rune\n--------\nStack Size: 1/10\n--------\n"
+
+    def test_rune_parsed_as_socketable_currency(self):
+        item = main.parse(self.RUNE)
+        self.assertEqual(item['rarity'], 'Currency')
+        self.assertTrue(item['socketable'])
+        self.assertEqual(item['name'], 'Lesser Iron Rune')
+        normal = main.parse(self.RUNE.replace('Rarity: Currency', 'Rarity: Normal'))
+        self.assertEqual(normal['rarity'], 'Currency')
+
+    def test_rune_uses_ninja_runes_category(self):
+        calls = []
+        def fake(url, body=None, ttl=300):
+            calls.append(url)
+            if 'type=Currency' in url:
+                return _overview(items=[('exalted', 'Exalted Orb')])
+            if 'type=Runes' in url:
+                return _overview(items=[('lesser-iron-rune', 'Lesser Iron Rune')],
+                                 lines=[{'id': 'lesser-iron-rune', 'primaryValue': 0.005}])
+            raise AssertionError(url)
+        with patch('main.request', side_effect=fake), patch('main.leagues', return_value=['Standard']):
+            res = main.price(main.parse(self.RUNE), 'Standard', [])
+        self.assertEqual(res['source'], 'poe.ninja · per unit')
+        amounts = {q['name']: q['amount'] for q in res['quotes']}
+        self.assertEqual(amounts['Exalted'], '2')
+        self.assertTrue(any('type=Runes' in u for u in calls))
+        self.assertFalse(any('search/' in u for u in calls))
+
+    def test_soul_core_found_in_soulcores_category(self):
+        def fake(url, body=None, ttl=300):
+            if 'type=SoulCores' in url:
+                return _overview(items=[('soul-core-of-tacati', 'Soul Core of Tacati')],
+                                 lines=[{'id': 'soul-core-of-tacati', 'primaryValue': 0.5}])
+            return _overview(items=[])
+        raw = "Item Class: Augment\nRarity: Currency\nSoul Core of Tacati\n--------\nStack Size: 1/10\n"
+        with patch('main.request', side_effect=fake), patch('main.leagues', return_value=['Standard']):
+            res = main.price(main.parse(raw), 'Standard', [])
+        self.assertEqual({q['name']: q['amount'] for q in res['quotes']}['Exalted'], '200')
+
+    def test_rune_falls_back_to_trade_by_name(self):
+        bodies = []
+        def fake(url, body=None, ttl=300):
+            if 'poe.ninja' in url:
+                return _overview(items=[])
+            if 'search/poe2/' in url:
+                bodies.append(body)
+                return {'id': 'q', 'result': ['a', 'b'], 'total': 2}
+            if 'fetch/' in url:
+                return {'result': [{'listing': {'price': {'amount': 3, 'currency': 'exalted'}}},
+                                   {'listing': {'price': {'amount': 5, 'currency': 'exalted'}}}]}
+            raise AssertionError(url)
+        with patch('main.request', side_effect=fake), patch('main.leagues', return_value=['Standard']):
+            res = main.price(main.parse(self.RUNE), 'Standard', [])
+        self.assertEqual(bodies[0]['query']['type'], 'Lesser Iron Rune')
+        self.assertEqual(res['quotes'][0]['amount'], '4')
+
+    def test_plain_currency_unchanged(self):
+        calls = []
+        def fake(url, body=None, ttl=300):
+            calls.append(url)
+            return _overview(items=[('chaos', 'Chaos Orb')])
+        with patch('main.request', side_effect=fake), patch('main.leagues', return_value=['Standard']):
+            res = main.price(main.parse('Item Class: Stackable Currency\nRarity: Currency\nChaos Orb\n--------\nStack Size: 1/20\n'), 'Standard', [])
+        self.assertEqual(len(calls), 1)
+        self.assertIn('type=Currency', calls[0])
+        self.assertEqual(res['source'], 'poe.ninja · per unit')
+
+
+class UiDismissTests(unittest.TestCase):
+    def plugin(self):
+        return main.Plugin()
+
+    def test_warning_panel_counts_as_visible(self):
+        p = self.plugin()
+        p.panel = object()  # e.g. "No item copied" notice drawn by the backend
+        self.assertTrue(main.ui_active(p))
+        self.assertEqual(main.hotkey_action('item', main.ui_active(p), True), 'close')
+        self.assertEqual(main.hotkey_action('rune', main.ui_active(p), True), 'close')
+
+    def test_loading_check_counts_as_visible(self):
+        p = self.plugin()
+        self.assertFalse(main.ui_active(p))
+        gen = p.begin_busy()
+        self.assertTrue(main.ui_busy(p))
+        self.assertEqual(main.hotkey_action('item', main.ui_active(p), True), 'close')
+        p.dismiss()
+        self.assertFalse(main.ui_active(p))
+        self.assertFalse(main.ui_current(p, gen))
+
+    def test_busy_times_out(self):
+        p = self.plugin()
+        p.begin_busy()
+        self.assertFalse(main.ui_busy(p, time.monotonic() + main.UI_BUSY_TIMEOUT + 1))
+
+    def test_late_results_after_dismiss_are_dropped(self):
+        import asyncio
+        p = self.plugin()
+        gen = p.begin_busy()
+        p.dismiss()
+        shown = []
+        p.display = lambda *a, **k: shown.append(a)
+        asyncio.run(p.show('ExileDeck', 'No item copied.', gen))
+        asyncio.run(p.show_quote({'name': 'Chaos Orb'}, {}, 'League', gen))
+        asyncio.run(p.rewards(p.serial, [], 'League', gen))
+        self.assertEqual(shown, [])
+        self.assertFalse(asyncio.run(p.ui_is_current(gen)))
+        self.assertTrue(asyncio.run(p.ui_is_current(p.ui_generation)))
+        self.assertTrue(asyncio.run(p.ui_is_current(None)))
+
+    def test_results_of_current_generation_show_and_end_loading(self):
+        import asyncio
+        p = self.plugin()
+        gen = p.begin_busy()
+        shown = []
+        p.display = lambda *a, **k: shown.append(a)
+        asyncio.run(p.show('ExileDeck', 'No item copied.', gen))
+        self.assertEqual(len(shown), 1)
+        self.assertFalse(main.ui_busy(p))
+
+    def test_frontend_busy_reports(self):
+        import asyncio
+        p = self.plugin()
+        asyncio.run(p.set_ui_busy(True, p.ui_generation))
+        self.assertTrue(main.ui_busy(p))
+        asyncio.run(p.set_ui_busy(False, p.ui_generation))
+        self.assertFalse(main.ui_busy(p))
+        gen = p.ui_generation
+        p.dismiss()
+        asyncio.run(p.set_ui_busy(True, gen))  # stale report from a dismissed check
+        self.assertFalse(main.ui_busy(p))
+
+    def test_old_completion_does_not_clear_newer_loading(self):
+        p = self.plugin()
+        old = p.begin_busy()
+        p.dismiss()
+        new = p.begin_busy()
+        p.end_busy(old)
+        self.assertTrue(main.ui_busy(p))
+        p.end_busy(new)
+        self.assertFalse(main.ui_busy(p))
+
+    def test_duplicate_edge_after_dismiss_is_swallowed(self):
+        now = 100.0
+        self.assertIsNone(main.hotkey_guarded('item', now - 0.1, now))
+        self.assertIsNone(main.hotkey_guarded('rune', now - 0.1, now))
+        self.assertEqual(main.hotkey_guarded('item', now - 1.0, now), 'item')
+        self.assertEqual(main.hotkey_guarded('close', now - 0.1, now), 'close')
+        self.assertEqual(main.hotkey_guarded('item', None, now), 'item')
+
+    def test_nothing_visible_starts_check(self):
+        p = self.plugin()
+        self.assertFalse(main.ui_active(p))
+        self.assertEqual(main.hotkey_action('item', main.ui_active(p), True), 'item')
+        self.assertEqual(main.hotkey_action('rune', main.ui_active(p), True), 'rune')
+        self.assertIsNone(main.hotkey_action('item', main.ui_active(p), False))
+
+    def test_dismiss_closes_modal_and_panel(self):
+        p = self.plugin()
+        p.modal_open = True
+        p.panel = types.SimpleNamespace(close=lambda: None)
+        p.dismiss()
+        self.assertFalse(p.modal_open)
+        self.assertIsNone(p.panel)
+        self.assertFalse(main.ui_active(p))

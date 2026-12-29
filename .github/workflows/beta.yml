@@ -1,0 +1,172 @@
+name: Beta ExileDeck
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: beta-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.repo.id == github.event.repository.id
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: python3 -m unittest
+      - run: node_modules/.bin/tsc --noEmit
+      - name: Stamp beta version (CI only)
+        id: version
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          from pathlib import Path
+
+          meta = json.loads(Path('package.json').read_text())
+          current = meta['version']
+          m = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?', current)
+          assert m, f'Unsupported version: {current}'
+          major, minor, patch = map(int, m.groups())
+          base = f'{major}.{minor}.{patch}'
+          if '-' not in current:
+              tags = subprocess.check_output(
+                  ['gh', 'api', '--paginate', f"repos/{os.environ['GH_REPO']}/tags",
+                   '--jq', '.[].name'], text=True).splitlines()
+              stable = []
+              for t in tags:
+                  s = re.fullmatch(r'v(\d+)\.(\d+)\.(\d+)', t)
+                  if s:
+                      stable.append(tuple(map(int, s.groups())))
+              highest = max(stable, default=(0, 0, 0))
+              if (major, minor, patch) <= highest:
+                  major, minor, patch = highest
+                  base = f'{major}.{minor}.{patch + 1}'
+
+          pr = os.environ['PR_NUMBER']
+          run_number = os.environ['GITHUB_RUN_NUMBER']
+          version = f'{base}-beta.{pr}.{run_number}'
+          tag = f'v{version}'
+
+          meta['version'] = version
+          Path('package.json').write_text(json.dumps(meta, indent=2, ensure_ascii=False) + '\n')
+          plugin = json.loads(Path('plugin.json').read_text())
+          if 'version' in plugin:
+              plugin['version'] = version
+              Path('plugin.json').write_text(json.dumps(plugin, indent=2, ensure_ascii=False) + '\n')
+
+          # Make the installed beta identifiable in the overlay as well.
+          ui = Path('src/index.tsx')
+          ui.write_text(ui.read_text().replace(f'>v{current} · ', f'>v{version} · '))
+
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write(f'tag={tag}\nversion={version}\n')
+          with open(os.environ['GITHUB_ENV'], 'a') as f:
+              f.write(f'BETA_VERSION={version}\nBETA_TAG={tag}\n')
+          print(f'Building {version} as {tag}')
+          PY
+      - run: npm run pack
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          BETA_VERSION: ${{ steps.version.outputs.version }}
+      - name: Publish pre-release and update PR comment
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+
+          e = os.environ
+          repo, pr, sha = e['GH_REPO'], e['PR_NUMBER'], e['HEAD_SHA']
+          tag, version = e['BETA_TAG'], e['BETA_VERSION']
+          zipname = f'ExileDeck-{version}.zip'
+          server = e['GITHUB_SERVER_URL']
+          download = f'{server}/{repo}/releases/download/{tag}/{zipname}'
+          page = f'{server}/{repo}/releases/tag/{tag}'
+          beta_repo = 'skonuksal/DE-Test'
+
+          def run(*args, input=None):
+              return subprocess.check_output(args, input=input, text=True)
+
+          def api(method, path, data=None):
+              args = ['gh', 'api', '--method', method, path]
+              if data is not None:
+                  args += ['--input', '-']
+              out = run(*args, input=json.dumps(data) if data is not None else None)
+              return json.loads(out) if out.strip() else None
+
+          current = api('GET', f'repos/{repo}/pulls/{pr}')
+          if current['state'] != 'open' or current['head']['sha'] != sha:
+              print('PR closed or superseded by a newer commit; skipping this beta.')
+              raise SystemExit(0)
+
+          run('unzip', '-t', zipname)
+
+          releases = [json.loads(line) for line in run(
+              'gh', 'api', '--paginate', f'repos/{repo}/releases?per_page=100',
+              '--jq', '.[] | @json').splitlines()]
+          existing = next((r for r in releases if r['tag_name'] == tag), None)
+          if existing is None:
+              run('gh', 'release', 'create', tag, zipname,
+                  '--prerelease', '--latest=false', '--target', sha,
+                  '--title', f'ExileDeck {tag}',
+                  '--notes', f'Beta build for #{pr} from commit {sha}.')
+          else:
+              # A rerun of the same workflow run keeps the same run number.
+              assert existing['prerelease'], f'Refusing to modify stable release {tag}'
+              run('gh', 'release', 'upload', tag, zipname, '--clobber')
+              if existing['draft']:
+                  run('gh', 'release', 'edit', tag, '--draft=false',
+                      '--prerelease', '--latest=false')
+
+          release = api('GET', f'repos/{repo}/releases/tags/{tag}')
+          assert release['prerelease'] and not release['draft']
+          assert any(a['name'] == zipname and a['state'] == 'uploaded'
+                     for a in release['assets'])
+
+          marker = '<!-- exiledeck-beta -->'
+          body = (
+              f'{marker}\n'
+              f'**Beta build:** [{tag}]({page}) · commit [{sha[:7]}]({server}/{repo}/commit/{sha})\n\n'
+              f'**Install via DeckyHub (recommended):** track [`{beta_repo}`]({server}/{beta_repo}) '
+              f'in DeckyHub — new betas sync there as **Latest** within ~15 minutes (installing replaces the stable `ExileDeck` copy on your Deck).\n\n'
+              f'**Direct ZIP:** {download}'
+          )
+          comments = [json.loads(line) for line in run(
+              'gh', 'api', '--paginate', f'repos/{repo}/issues/{pr}/comments?per_page=100',
+              '--jq', '.[] | @json').splitlines()]
+          sticky = next((c for c in comments
+                         if c['user']['login'] == 'github-actions[bot]'
+                         and c.get('body', '').startswith(marker)), None)
+          if sticky:
+              api('PATCH', f"repos/{repo}/issues/comments/{sticky['id']}", {'body': body})
+          else:
+              api('POST', f'repos/{repo}/issues/{pr}/comments', {'body': body})
+
+          with open(e['GITHUB_STEP_SUMMARY'], 'a') as f:
+              f.write(f'[Download {zipname}]({download}) · [Pre-release]({page}) · [DE-Test]({server}/{beta_repo})\n')
+          PY

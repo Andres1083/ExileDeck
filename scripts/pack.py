@@ -7,7 +7,8 @@ meta=json.loads(Path('package.json').read_text())
 plugin=json.loads(Path('plugin.json').read_text())
 version=meta['version']
 assert plugin['name']=='ExileDeck' and meta['repository']=='https://github.com/skonuksal/ExileDeck'
-assert os.getenv("RELEASE_TAG","v"+version)=="v"+version
+expected_tag="v"+version
+assert os.getenv("RELEASE_TAG",expected_tag)==expected_tag
 files=['plugin.json','package.json','README.md','main.py','LICENSE','dist/index.js',
        'py_modules/dqpanel.py','dist/assets/core.js','dist/assets/eng.bin']
 files.extend(str(p) for p in sorted(Path('licenses').glob('*.txt')))

@@ -1,6 +1,6 @@
 {
   "name": "exiledeck",
-  "version": "1.0.1",
+  "version": "1.2.0",
   "description": "Path of Exile 2 interactive price-checker overlay for Steam Deck",
   "type": "module",
   "scripts": {
