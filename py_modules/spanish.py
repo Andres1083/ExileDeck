@@ -3,8 +3,10 @@
 Modifier lines are matched against the Spanish trade stat list and rewritten with the
 English template that has the same stat id, so the rest of the plugin is unchanged.
 """
+import difflib
 import re
 import unicodedata
+from collections import Counter
 
 ES_TRADE = 'https://es.pathofexile.com/api/trade2/'
 
@@ -137,23 +139,98 @@ def advanced_header(line):
     return '{ ' + affix + (f' (Tier: {tier[1]})' if tier else '') + ' }'
 
 
+def signature(entry):
+    """Language-independent shape of a catalogue entry: unique or base, and rune upgrade tier."""
+    text = fold(entry.get('type', ''))
+    tier = 0
+    if re.search(r'runemastered|perfeccionad[oa]s? con runas', text):
+        tier = 2
+    elif re.search(r'runeforged|forjad[oa]s? con runas', text):
+        tier = 1
+    return bool(entry.get('name')), tier
+
+
+def refine(ours, other, pairs):
+    """Line two lists up again, preferring base words that the first pass paired often.
+
+    Spanish names start with the item noun (Arco largo) and English ones end with it (Longbow).
+    """
+    left = [(signature(e), fold(e.get('type', ''))) for e in ours]
+    right = [(signature(e), fold(e.get('type', ''))) for e in other]
+    seen, total = Counter(), Counter()
+    for es, en in pairs:
+        a, b = fold(es.get('type', '')).split(), fold(en.get('type', '')).split()
+        if a and b:
+            seen[a[0], b[-1]] += 1
+            total[a[0]] += 1
+    rows, cols = len(left), len(right)
+    score = [[0.0] * (cols + 1) for _ in range(rows + 1)]
+    step = [bytearray(cols + 1) for _ in range(rows + 1)]
+    for i in range(1, rows + 1):
+        sig, text = left[i - 1]
+        noun = text.split()[0] if text else ''
+        for j in range(1, cols + 1):
+            best, move = score[i - 1][j], 1
+            if score[i][j - 1] > best:
+                best, move = score[i][j - 1], 2
+            other_sig, other_text = right[j - 1]
+            if sig == other_sig:
+                hits = seen[noun, other_text.split()[-1] if other_text else '']
+                weight = 1.0 + (5 * hits / total[noun] if hits else 0) + (3 if text == other_text else 0)
+                if score[i - 1][j - 1] + weight > best:
+                    best, move = score[i - 1][j - 1] + weight, 3
+            score[i][j], step[i][j] = best, move
+    out, i, j = [], rows, cols
+    while i and j:
+        if step[i][j] == 3:
+            out.append((ours[i - 1], other[j - 1]))
+            i, j = i - 1, j - 1
+        elif step[i][j] == 1:
+            i -= 1
+        else:
+            j -= 1
+    return out[::-1]
+
+
 def aligned(spanish, english):
-    """Pair entries of the two item catalogues; only groups of equal length are trusted."""
+    """Pair entries of the two item catalogues, which share their order.
+
+    Weapons and armour differ slightly in length (items not yet translated), so they are
+    lined up by shape; other groups of unequal length are not trusted.
+    """
     groups = {g.get('id'): g.get('entries', []) for g in english if isinstance(g, dict)}
     for g in spanish:
-        other = groups.get(g.get('id'), []) if isinstance(g, dict) else []
-        if other and len(other) == len(g.get('entries', [])):
-            yield from zip(g['entries'], other)
+        if not isinstance(g, dict):
+            continue
+        ours, other = g.get('entries', []), groups.get(g.get('id'), [])
+        if other and len(other) == len(ours):
+            yield from zip(ours, other)
+        elif g.get('id') in ('weapon', 'armour'):
+            matcher = difflib.SequenceMatcher(None, [signature(e) for e in ours],
+                                              [signature(e) for e in other], autojunk=False)
+            pairs = [pair for _, i1, i2, j1, j2 in matcher.get_opcodes() if i2 - i1 == j2 - j1
+                     for pair in zip(ours[i1:i2], other[j1:j2])]
+            for _ in range(2):
+                pairs = refine(ours, other, pairs)
+            yield from pairs
+
+
+_names_cache = []
 
 
 def names(spanish_items, english_items):
-    """({spanish base: english base}, {spanish unique name: english name})"""
+    """({spanish base: english base or None}, {spanish unique name: english name})"""
+    if _names_cache and _names_cache[0] is spanish_items and _names_cache[1] is english_items:
+        return _names_cache[2]
     bases, uniques = {}, {}
     for es, en in aligned(spanish_items, english_items):
         if es.get('type') and en.get('type'):
-            bases[fold(es['type'])] = en['type']
+            key = fold(es['type'])
+            # Two different translations means the lists slipped here: better unknown than wrong.
+            bases[key] = en['type'] if bases.get(key, en['type']) == en['type'] else None
         if es.get('name') and en.get('name'):
             uniques[fold(es['name'])] = en['name']
+    _names_cache[:] = spanish_items, english_items, (bases, uniques)
     return bases, uniques
 
 
