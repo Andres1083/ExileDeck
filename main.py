@@ -831,6 +831,8 @@ def release_idle_memory(now=None):
     released = bool(cache) or bool(ICON_DATA)
     cache.clear()
     ICON_DATA.clear()
+    _last_translation.clear()
+    spanish.clear_cache()
     if released:
         import gc
         gc.collect()
@@ -965,26 +967,49 @@ def save_last_item(raw):
         pass
 
 
+def spanish_catalogs(path):
+    return [request(base + path, ttl=86400)['result'] for base in (spanish.ES_TRADE, TRADE)]
+
+
+# The same item is parsed to read it and again to price it.
+_last_translation = {}
+
+
 def translate_item(raw):
-    save_last_item(raw)
-
-    def both(path):
-        return [request(base + path, ttl=86400)['result'] for base in (spanish.ES_TRADE, TRADE)]
-
-    table = spanish.stat_table(*both('data/stats'))
-    bases, uniques = spanish.names(*both('data/items'))
-    currencies = {}
-    if re.search(r'(?im)^Rareza: (objeto monetario|moneda)', raw):
-        es_static, en_static = both('data/static')
-        english = {e.get('id'): e.get('text') for g in en_static for e in g.get('entries', [])}
-        currencies = {spanish.fold(e['text']): english[e.get('id')] for g in es_static
-                      for e in g.get('entries', []) if e.get('text') and english.get(e.get('id'))}
-    out, info = spanish.translate(raw, table, bases, uniques, currencies)
-    sizes = [[(g.get('id'), len(g.get('entries', []))) for g in groups] for groups in both('data/items')]
-    save_last_item(f'{raw}\n\n===== diagnostico =====\nstats={sum(map(len, table.values()))} '
-                   f'bases={len(bases)} unicos={len(uniques)}\nitems_es={sizes[0]}\nitems_en={sizes[1]}\n'
-                   f'===== traducido =====\n{out}')
+    if _last_translation.get('raw') == raw:
+        return _last_translation['result']
+    try:
+        table = spanish.stat_table(*spanish_catalogs('data/stats'))
+        bases, uniques = spanish.names(*spanish_catalogs('data/items'))
+        currencies = {}
+        if re.search(r'(?im)^Rareza: (objeto monetario|moneda)', raw):
+            es_static, en_static = spanish_catalogs('data/static')
+            english = {e.get('id'): e.get('text') for g in en_static for e in g.get('entries', [])}
+            currencies = {spanish.fold(e['text']): english[e.get('id')] for g in es_static
+                          for e in g.get('entries', []) if e.get('text') and english.get(e.get('id'))}
+        out, info = spanish.translate(raw, table, bases, uniques, currencies)
+    except Exception:
+        save_last_item(raw)
+        raise
+    if info['missed'] or not info['base_known'] or not info.get('name_known', True):
+        missed = '\n'.join(info['missed'])
+        save_last_item(f'{raw}\n\n===== sin traducir =====\n{missed}\n===== traducido =====\n{out}')
+    _last_translation.update(raw=raw, result=(out, info))
     return out, info
+
+
+def prefetch_spanish():
+    """Download and index the catalogues ahead of the first item check."""
+    try:
+        for path, build in (('data/stats', spanish.stat_table), ('data/items', spanish.names),
+                            ('data/static', None)):
+            if _shutting_down:
+                return
+            groups = spanish_catalogs(path)
+            if build:
+                build(*groups)
+    except (ValueError, OSError, KeyError, TypeError, IndexError, AttributeError):
+        pass  # The first item check tries again and reports the error.
 
 
 def gem_names():
@@ -2615,6 +2640,7 @@ class Plugin:
         self._stop=asyncio.Event()
         self.monitor=None
         self.icons_task=None
+        self.spanish_task=asyncio.create_task(asyncio.to_thread(prefetch_spanish))
         load_cached_icons_from_disk()
         self.watcher=asyncio.create_task(watch(self))
         if not ICON_DATA:
@@ -2629,7 +2655,7 @@ class Plugin:
         self.hide()
         self.enabled=False
         tasks=[]
-        for name in ('watcher','monitor','icons_task'):
+        for name in ('watcher','monitor','icons_task','spanish_task'):
             task=getattr(self,name,None)
             if task and not task.done():
                 task.cancel()

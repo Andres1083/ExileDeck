@@ -431,7 +431,8 @@ class OverlayTests(unittest.TestCase):
             with patch.dict(sys.modules, {'decky': fake_decky}), \
                  patch('main.poe2_running', return_value=False), \
                  patch('main.Hotkey') as hk, \
-                 patch('main.prefetch_common_icons'):
+                 patch('main.prefetch_common_icons'), \
+                 patch('main.prefetch_spanish'):
                 main.ICON_DATA['chaos'] = 'data:image/png;base64,AA=='
                 try:
                     await p._main()

@@ -94,8 +94,19 @@ def stat_entries(groups):
                     yield group.get('id'), e['id'], e['text']
 
 
+_table_cache = []
+_names_cache = []
+
+
+def clear_cache():
+    _table_cache.clear()
+    _names_cache.clear()
+
+
 def stat_table(spanish, english):
-    """{kind: {spanish template: english template}}"""
+    """{kind: {spanish template: english template}}, built once per pair of catalogues."""
+    if _table_cache and _table_cache[0] is spanish and _table_cache[1] is english:
+        return _table_cache[2]
     by_id = {ident: clean_markup(text) for _, ident, text in stat_entries(english)}
     table = {}
     for kind, ident, text in stat_entries(spanish):
@@ -104,6 +115,7 @@ def stat_table(spanish, english):
             key = template(text)
             if key not in bucket or '(Local)' in bucket[key]:
                 bucket[key] = by_id[ident]
+    _table_cache[:] = spanish, english, table
     return table
 
 
@@ -215,9 +227,6 @@ def aligned(spanish, english):
             yield from pairs
 
 
-_names_cache = []
-
-
 def names(spanish_items, english_items):
     """({spanish base: english base or None}, {spanish unique name: english name})"""
     if _names_cache and _names_cache[0] is spanish_items and _names_cache[1] is english_items:
@@ -259,7 +268,7 @@ def translate(raw, table, bases, uniques, currencies):
         out.append('Item Class: ' + cls)
     out.append('Rarity: ' + rarity)
     title = header[at + 1:]
-    info = dict(base_known=True, original_names=title)
+    info = dict(base_known=True, original_names=title, missed=[])
     if rarity == 'Currency' and title:
         out.append(currencies.get(fold(title[-1]), title[-1]))
     elif title:
@@ -290,6 +299,9 @@ def translate(raw, table, bases, uniques, currencies):
                 value = re.sub(r'\((?:aumentado)\)', '(augmented)', value)
                 lines.append(f'{english}:{value}')
             else:
-                lines.append(translate_mod(line, table) or line)
+                english = translate_mod(line, table)
+                if line and english is None:
+                    info['missed'].append(line)
+                lines.append(english or line)
         sections.append('\n'.join(lines))
     return '\n--------\n'.join(sections), info

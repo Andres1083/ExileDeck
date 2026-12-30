@@ -44,6 +44,20 @@ Corrupto"""
 
 
 class SpanishTests(unittest.TestCase):
+    def setUp(self):
+        main._last_translation.clear()
+
+    @patch('main.save_last_item')
+    @patch('main.request', fake_request)
+    def test_translates_once_and_saves_only_failures(self, save):
+        with patch('main.spanish.translate', wraps=main.spanish.translate) as translate:
+            main.parse(RING)
+            main.parse(RING)
+        self.assertEqual(translate.call_count, 1)
+        save.assert_not_called()
+        main.translate_item(RING.replace('a la precisión', 'a algo desconocido'))
+        self.assertIn('algo desconocido', save.call_args[0][0])
+
     @patch('main.save_last_item')
     @patch('main.request', fake_request)
     def test_rare_ring(self, _):
