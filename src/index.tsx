@@ -10,6 +10,7 @@ import {
   Focusable,
   DialogButton,
   DialogButtonPrimary,
+  GamepadButton,
   ModalRoot,
   showModal,
   staticClasses,
@@ -581,7 +582,10 @@ function PriceOverlayModal({
         z-index: 2 !important;
       }
     `}</style>
-    <Focusable flow-children="column" style={{
+    <Focusable flow-children="column" onButtonDown={(e:any)=>{
+      // R1 runs Search from anywhere in the overlay.
+      if (isGear && !busy && e?.detail?.button===GamepadButton.BUMPER_RIGHT) runManualSearch();
+    }} style={{
       background:"#0c1720",
       color:"#edf5fa",
       padding:"8px 12px",
@@ -617,7 +621,7 @@ function PriceOverlayModal({
             background:dirty?"#2a7a69":undefined,
           }}
         >
-          {busy ? "Searching…" : `Search (${activeIds.length})`}
+          {busy ? "Searching…" : `Search (${activeIds.length}) · R1`}
         </DialogButtonPrimary>}
         <DialogButton className="exiledeck-btn exiledeck-chip" disabled={busy} onClick={runAutoSearch} style={chipStyle(false)}>Auto</DialogButton>
         {!!item.mods.length && <DialogButton
