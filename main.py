@@ -994,8 +994,6 @@ def translate_item(raw):
     if info['missed'] or not info['base_known'] or not info.get('name_known', True):
         missed = '\n'.join(info['missed'])
         save_last_item(f'{raw}\n\n===== sin traducir =====\n{missed}\n===== traducido =====\n{out}')
-    else:
-        save_last_item(raw)
     _last_translation.update(raw=raw, result=(out, info))
     return out, info
 
