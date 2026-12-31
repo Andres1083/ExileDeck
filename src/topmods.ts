@@ -31,7 +31,7 @@ export function topPicks(category:string|undefined,mods:TMod[],extras:TExtra[],p
   else if(weapon)wanted.push(/Critical|as Extra/i);
   if(jewellery)wanted.push(/increased .* Damage$|Cast Speed/i);
 
-  const chosen=mods.filter(m=>(!m.kind||["explicit","fractured","desecrated"].includes(m.kind))
+  const chosen=mods.filter(m=>(!m.kind||["explicit","implicit","fractured","desecrated"].includes(m.kind))
     && !covered.has(m.id) && wanted.some(r=>r.test(m.label.trim())));
   return {mods:chosen,extras:picked};
 }

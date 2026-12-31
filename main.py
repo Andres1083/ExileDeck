@@ -994,6 +994,8 @@ def translate_item(raw):
     if info['missed'] or not info['base_known'] or not info.get('name_known', True):
         missed = '\n'.join(info['missed'])
         save_last_item(f'{raw}\n\n===== sin traducir =====\n{missed}\n===== traducido =====\n{out}')
+    else:
+        save_last_item(raw)
     _last_translation.update(raw=raw, result=(out, info))
     return out, info
 
@@ -1412,7 +1414,9 @@ def parse_mods(parts, by_kind):
                 pending_affix = pending_tier = None
                 continue
             tag_m = re.search(r'\s*\((implicit|enchant|rune|fractured|desecrated|crafted)\)\s*$', line)
-            kind = tag_m[1] if tag_m else 'explicit'
+            # Advanced descriptions may mark the kind only in the header above the line.
+            header_kind = (pending_affix or '').lower()
+            kind = tag_m[1] if tag_m else (header_kind if header_kind in MOD_KINDS else 'explicit')
             if kind == 'crafted':
                 kind = 'explicit'
             clean = re.sub(r'\s*\((?:implicit|enchant|rune|fractured|desecrated|crafted|augmented|unscalable)\)', '', line).strip()
