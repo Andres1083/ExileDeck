@@ -17,6 +17,7 @@ import {
 } from "@decky/ui";
 import {useEffect, useState} from "react";
 import {isRangeMod,rangeQueryMin,rangeScaleForMin,nudgeScale,rangeText,scaledRange} from "./ranges";
+import {topPicks,topPercent} from "./topmods";
 import {FaCoins} from "react-icons/fa";
 
 type Mod={id:string,label:string,roll:number|null,min:number|null,kind?:string,tier?:number,affix?:string,lo?:number,hi?:number};
@@ -466,6 +467,24 @@ function PriceOverlayModal({
     setDirty(true);
   }
 
+  function selectTop(){
+    const pick=topPicks(item.category,item.mods,extras,extraOpts.pseudo);
+    const ex:Record<string,number|null>={};
+    for(const e of extras)if(pick.extras.some(x=>x.id===e.id))ex[e.id]=extraMin(e,extraOpts,90);
+    const next:Record<string,number|null>={};
+    const scales:Record<string,number|null>={};
+    for(const m of item.mods){
+      if(!pick.mods.some(x=>x.id===m.id))continue;
+      const pct=topPercent(m.label);
+      if(isRangeMod(m)){scales[m.id]=pct;next[m.id]=rangeQueryMin(m.lo!,m.hi!,pct)}
+      else next[m.id]=calcMin(m.roll,pct);
+    }
+    setSelectedExtras(ex);
+    setSelectedMods(next);
+    setRangeScales(scales);
+    setDirty(true);
+  }
+
   async function runManualSearch(){
     if(busy)return;
     setBusy(true);
@@ -624,6 +643,8 @@ function PriceOverlayModal({
           {busy ? "Searching…" : `Search (${activeIds.length}) · R1`}
         </DialogButtonPrimary>}
         <DialogButton className="exiledeck-btn exiledeck-chip" disabled={busy} onClick={runAutoSearch} style={chipStyle(false)}>Auto</DialogButton>
+        {isGear && <DialogButton className="exiledeck-btn exiledeck-chip" disabled={busy} onClick={selectTop}
+          style={{...chipStyle(false),color:"#ffd487",border:"1px solid #ffce6b"}}>★ Mods top</DialogButton>}
         {!!item.mods.length && <DialogButton
           className="exiledeck-btn exiledeck-chip"
           disabled={busy}
@@ -733,6 +754,9 @@ function PriceOverlayModal({
               {result.sample} {result.sample===1?"price":"prices"} used
               {result.checkedAt ? " · "+result.checkedAt : ""}
             </div>
+          </div>}
+          {isGear && parseInt(result.total||"0",10)>1000 && <div style={{background:"#4a2320",color:"#ffb4a8",padding:"5px 7px",borderRadius:4,fontSize:11,fontWeight:600,marginBottom:5}}>
+            ⚠ Precio no confiable: demasiados resultados. Pulsa ★ Mods top y busca de nuevo.
           </div>}
           {result.error && <div style={{color:"#ffd487",fontSize:12,marginBottom:5}}>{result.error}</div>}
           {result.quotes?.map(q=><div key={q.name} style={{padding:"4px 0",borderBottom:"1px solid #294150",fontSize:16}}>
