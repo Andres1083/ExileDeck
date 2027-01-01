@@ -17,6 +17,9 @@ from statistics import median
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
+import sys
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'py_modules'))
+import spanish
 
 TRADE = "https://www.pathofexile.com/api/trade2/"
 NINJA = "https://poe.ninja/poe2/api/economy/exchange/current/overview?"
@@ -61,6 +64,9 @@ def stage_for(url):
                           ('data/items','Gem catalogue'),('data/static','Icons'),
                           ('search/','Search'),('fetch/','Listings')]:
         if url.startswith(TRADE+prefix):
+            return label
+    for prefix, label in [('data/stats','Modifiers ES'),('data/items','Items ES'),('data/static','Icons ES')]:
+        if url.startswith(spanish.ES_TRADE+prefix):
             return label
     raise ValueError('Unsupported market address.')
 
@@ -197,7 +203,7 @@ def update_ggg_limits(label, headers):
 
 
 def _disk_cache_path(label, url):
-    if label not in ('Leagues', 'Modifiers', 'Gem catalogue', 'Icons'):
+    if label not in ('Leagues', 'Modifiers', 'Gem catalogue', 'Icons', 'Modifiers ES', 'Items ES', 'Icons ES'):
         return None
     safe = re.sub(r'[^a-z0-9_-]', '_', label.lower())
     folder = os.path.join(_runtime_dir(), 'cache')
@@ -825,6 +831,8 @@ def release_idle_memory(now=None):
     released = bool(cache) or bool(ICON_DATA)
     cache.clear()
     ICON_DATA.clear()
+    _last_translation.clear()
+    spanish.clear_cache()
     if released:
         import gc
         gc.collect()
@@ -945,7 +953,63 @@ async def watch(plugin):
 
 
 def valid(raw):
-    return len(raw) < 16000 and bool(re.match(r'^(Item Class: [^\n]+\n)?Rarity: ',raw))
+    return len(raw) < 16000 and (bool(re.match(r'^(Item Class: [^\n]+\n)?Rarity: ',raw))
+                                 or spanish.is_spanish(raw))
+
+
+def save_last_item(raw):
+    """Keep the last Spanish item text so wording that fails to translate can be fixed."""
+    try:
+        os.makedirs(_runtime_dir(), exist_ok=True)
+        with open(os.path.join(_runtime_dir(), 'ultimo_item.txt'), 'w', encoding='utf-8') as f:
+            f.write(raw)
+    except OSError:
+        pass
+
+
+def spanish_catalogs(path):
+    return [request(base + path, ttl=86400)['result'] for base in (spanish.ES_TRADE, TRADE)]
+
+
+# The same item is parsed to read it and again to price it.
+_last_translation = {}
+
+
+def translate_item(raw):
+    if _last_translation.get('raw') == raw:
+        return _last_translation['result']
+    try:
+        table = spanish.stat_table(*spanish_catalogs('data/stats'))
+        bases, uniques = spanish.names(*spanish_catalogs('data/items'))
+        currencies = {}
+        if re.search(r'(?im)^Rareza: (objeto monetario|moneda)', raw):
+            es_static, en_static = spanish_catalogs('data/static')
+            english = {e.get('id'): e.get('text') for g in en_static for e in g.get('entries', [])}
+            currencies = {spanish.fold(e['text']): english[e.get('id')] for g in es_static
+                          for e in g.get('entries', []) if e.get('text') and english.get(e.get('id'))}
+        out, info = spanish.translate(raw, table, bases, uniques, currencies)
+    except Exception:
+        save_last_item(raw)
+        raise
+    if info['missed'] or not info['base_known'] or not info.get('name_known', True):
+        missed = '\n'.join(info['missed'])
+        save_last_item(f'{raw}\n\n===== sin traducir =====\n{missed}\n===== traducido =====\n{out}')
+    _last_translation.update(raw=raw, result=(out, info))
+    return out, info
+
+
+def prefetch_spanish():
+    """Download and index the catalogues ahead of the first item check."""
+    try:
+        for path, build in (('data/stats', spanish.stat_table), ('data/items', spanish.names),
+                            ('data/static', None)):
+            if _shutting_down:
+                return
+            groups = spanish_catalogs(path)
+            if build:
+                build(*groups)
+    except (ValueError, OSError, KeyError, TypeError, IndexError, AttributeError):
+        pass  # The first item check tries again and reports the error.
 
 
 def gem_names():
@@ -1172,9 +1236,14 @@ def prefetch_common_icons():
         ensure_icon_png(key)
 
 
+COIN_NAMES = {'exalted':'Exaltado', 'divine':'Divino', 'chaos':'Caos', 'regal':'Regio',
+              'alch':'Alquimia', 'vaal':'Vaal', 'annul':'Anulación', 'mirror':'Espejo',
+              'chance':'Azar', 'transmute':'Transmutación', 'augment':'Aumento'}
+
+
 def coin(key):
-    name = {'alch':'Alchemy','annul':'Annulment','augment':'Augmentation',
-            'transmute':'Transmutation'}.get(key,key.replace('-',' ').title())
+    base = key[:-4] if key.endswith('-orb') else key
+    name = COIN_NAMES.get(ICON_ALIASES.get(key, base), key.replace('-',' ').title())
     out = dict(code=COINS.get(key,key[:4]),name=name)
     if key in ICON_DATA:
         out['icon'] = ICON_DATA[key]
@@ -1348,7 +1417,9 @@ def parse_mods(parts, by_kind):
                 pending_affix = pending_tier = None
                 continue
             tag_m = re.search(r'\s*\((implicit|enchant|rune|fractured|desecrated|crafted)\)\s*$', line)
-            kind = tag_m[1] if tag_m else 'explicit'
+            # Advanced descriptions may mark the kind only in the header above the line.
+            header_kind = (pending_affix or '').lower()
+            kind = tag_m[1] if tag_m else (header_kind if header_kind in MOD_KINDS else 'explicit')
             if kind == 'crafted':
                 kind = 'explicit'
             clean = re.sub(r'\s*\((?:implicit|enchant|rune|fractured|desecrated|crafted|augmented|unscalable)\)', '', line).strip()
@@ -1668,6 +1739,9 @@ def property_filters(item, raw, item_class):
 def parse(raw):
     if not valid(raw):
         raise ValueError(f"No item found. Select an English item and press {active_hotkey}.")
+    info = {}
+    if spanish.is_spanish(raw):
+        raw, info = translate_item(raw)
     parts = re.split(r'\n-{5,}\n', raw.replace('\r', '').strip())
     header = parts[0].splitlines()
     rarity = next(line[8:] for line in header if line.startswith('Rarity: '))
@@ -1689,6 +1763,13 @@ def parse(raw):
     if rarity == 'Normal' and names[-1].startswith('Superior '):
         names[-1] = names[-1][9:]
     item = dict(name=names[0], base=names[-1], rarity=rarity, mods=[])
+    if not info.get('base_known', True):
+        # Rares can be searched by category and uniques by name, so both work without a base.
+        if not (rarity == 'Unique' and len(names) == 2) and (
+                rarity not in ('Rare', 'Magic') or item_class not in CATEGORIES):
+            raise ValueError("No encontré el nombre en inglés de este item.")
+        item['base_unknown'] = True
+        item['base'] = info['original_names'][-1]
     if socketable:
         item['socketable'] = True
     if item_class in CATEGORIES:
@@ -2086,9 +2167,9 @@ def trade_rows(item, league, status, bounds, opts=None):
             f['value'] = {'min': minimum}
         filters.append(f)
     type_f = {'rarity': {'option': item['rarity'].lower()}}
-    use_base = opts.get('match_base', True) or not item.get('category')
+    use_base = (opts.get('match_base', True) and not item.get('base_unknown')) or not item.get('category')
     q = dict(status={'option': status}, stats=[dict(type='and', filters=filters)])
-    if use_base or item['rarity'] in ('Unique', 'Gem'):
+    if use_base or item['rarity'] == 'Gem' or (item['rarity'] == 'Unique' and not item.get('base_unknown')):
         q['type'] = item['base']
     else:
         type_f['category'] = {'option': item['category']}
@@ -2566,6 +2647,7 @@ class Plugin:
         self._stop=asyncio.Event()
         self.monitor=None
         self.icons_task=None
+        self.spanish_task=asyncio.create_task(asyncio.to_thread(prefetch_spanish))
         load_cached_icons_from_disk()
         self.watcher=asyncio.create_task(watch(self))
         if not ICON_DATA:
@@ -2580,7 +2662,7 @@ class Plugin:
         self.hide()
         self.enabled=False
         tasks=[]
-        for name in ('watcher','monitor','icons_task'):
+        for name in ('watcher','monitor','icons_task','spanish_task'):
             task=getattr(self,name,None)
             if task and not task.done():
                 task.cancel()

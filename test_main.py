@@ -274,8 +274,8 @@ class QuoteTests(unittest.TestCase):
         self.assertEqual((result['total'],result['sample']),('10,000+',3))
         self.assertEqual(result['details'],['Min +32% to Fire Resistance'])
         self.assertEqual(result['quotes'],[
-            dict(code='ex',name='Exalted',amount='3',low='2',high='4',count=2),
-            dict(code='div',name='Divine',amount='1',low='1',high='1',count=1)])
+            dict(code='ex',name='Exaltado',amount='3',low='2',high='4',count=2),
+            dict(code='div',name='Divino',amount='1',low='1',high='1',count=1)])
 
     def test_counts(self):
         self.assertIsNone(main.match_total({}))
@@ -431,7 +431,8 @@ class OverlayTests(unittest.TestCase):
             with patch.dict(sys.modules, {'decky': fake_decky}), \
                  patch('main.poe2_running', return_value=False), \
                  patch('main.Hotkey') as hk, \
-                 patch('main.prefetch_common_icons'):
+                 patch('main.prefetch_common_icons'), \
+                 patch('main.prefetch_spanish'):
                 main.ICON_DATA['chaos'] = 'data:image/png;base64,AA=='
                 try:
                     await p._main()
@@ -734,7 +735,7 @@ class SocketablePriceTests(unittest.TestCase):
             res = main.price(main.parse(self.RUNE), 'Standard', [])
         self.assertEqual(res['source'], 'poe.ninja · per unit')
         amounts = {q['name']: q['amount'] for q in res['quotes']}
-        self.assertEqual(amounts['Exalted'], '2')
+        self.assertEqual(amounts['Exaltado'], '2')
         self.assertTrue(any('type=Runes' in u for u in calls))
         self.assertFalse(any('search/' in u for u in calls))
 
@@ -747,7 +748,7 @@ class SocketablePriceTests(unittest.TestCase):
         raw = "Item Class: Augment\nRarity: Currency\nSoul Core of Tacati\n--------\nStack Size: 1/10\n"
         with patch('main.request', side_effect=fake), patch('main.leagues', return_value=['Standard']):
             res = main.price(main.parse(raw), 'Standard', [])
-        self.assertEqual({q['name']: q['amount'] for q in res['quotes']}['Exalted'], '200')
+        self.assertEqual({q['name']: q['amount'] for q in res['quotes']}['Exaltado'], '200')
 
     def test_rune_falls_back_to_trade_by_name(self):
         bodies = []
