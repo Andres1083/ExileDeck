@@ -1236,9 +1236,14 @@ def prefetch_common_icons():
         ensure_icon_png(key)
 
 
+COIN_NAMES = {'exalted':'Exaltado', 'divine':'Divino', 'chaos':'Caos', 'regal':'Regio',
+              'alch':'Alquimia', 'vaal':'Vaal', 'annul':'Anulación', 'mirror':'Espejo',
+              'chance':'Azar', 'transmute':'Transmutación', 'augment':'Aumento'}
+
+
 def coin(key):
-    name = {'alch':'Alchemy','annul':'Annulment','augment':'Augmentation',
-            'transmute':'Transmutation'}.get(key,key.replace('-',' ').title())
+    base = key[:-4] if key.endswith('-orb') else key
+    name = COIN_NAMES.get(ICON_ALIASES.get(key, base), key.replace('-',' ').title())
     out = dict(code=COINS.get(key,key[:4]),name=name)
     if key in ICON_DATA:
         out['icon'] = ICON_DATA[key]
